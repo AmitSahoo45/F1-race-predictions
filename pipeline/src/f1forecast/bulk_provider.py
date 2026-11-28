@@ -11,8 +11,10 @@ uses the same RawSession normalization and immutable archive as direct FastF1.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
@@ -25,7 +27,13 @@ import numpy as np
 import pandas as pd
 
 from f1forecast.calendar import event_from_race
-from f1forecast.providers import JolpicaProvider, RawSession, SourceValidationError
+from f1forecast.identity import canonical_team_id
+from f1forecast.providers import (
+    JolpicaProvider,
+    RawSession,
+    SourceUnavailableError,
+    SourceValidationError,
+)
 
 # Reviewed public revisions. Changing one requires revalidation of the overlap
 # comparisons and creates a different set of immutable source-file identities.
@@ -34,7 +42,17 @@ COMMITS = {
     2023: "fcb91b207f8c0415f85b057f77d78600c5bba57f",
     2024: "c47beccd9fd3cd79c247370af9029a6f27f6dfc6",
     2025: "e6b8b8bbaa173ab1c5fb7740d65e2c56eb65a51a",
-    2026: "47909a8691e6af8131594f8ebf34cd0737a1e614",
+    2026: "f2c7692c87817a48fa7d85749f2767743d62be70",
+}
+# Earlier reviewed revisions still cited by archived snapshots. New imports always
+# read COMMITS; a superseded revision stays verifiable for the files it supplied.
+EARLIER_REVIEWED_COMMITS: dict[int, tuple[str, ...]] = {
+    2026: ("47909a8691e6af8131594f8ebf34cd0737a1e614",),
+}
+# Mirror event folders that differ from Jolpica's raceName (NFC Unicode).
+MIRROR_EVENT_FOLDERS: dict[tuple[int, int], str] = {
+    (2026, 16): "Bahrain Grand Prix",
+    (2026, 20): "São Paulo Grand Prix",
 }
 SESSION_FOLDERS = {
     "FP1": "Practice 1",
@@ -44,6 +62,37 @@ SESSION_FOLDERS = {
     "R": "Race",
 }
 _JOLPICA_BASE = "https://api.jolpi.ca/ergast/f1"
+# Two cars per team. Used only to label a mirror practice roster as a full grid.
+SEASON_GRID_SIZE = {2022: 20, 2023: 20, 2024: 20, 2025: 20, 2026: 22}
+# Real timing codes that are not the first three letters of the surname, mapped to
+# the only surname each may carry (Mick Schumacher, Arthur Leclerc).
+_CODE_SURNAME_EXCEPTIONS = {"MSC": "SCHUMACHER", "LEL": "LECLERC"}
+MIRROR_ROSTER_FULL = (
+    "TracingInsights same-session drivers.json (FastF1 DriverList unavailable); "
+    "full grid, two cars per team"
+)
+MIRROR_ROSTER_PARTIAL = (
+    "TracingInsights same-session drivers.json (FastF1 DriverList unavailable); "
+    "lap drivers only, zero-lap entrants absent"
+)
+
+
+def _placeholder_to_none(value: Any) -> Any:
+    if value is None or (isinstance(value, str) and value.strip() in {"", "None", "nan"}):
+        return None
+    return value
+
+
+def _ascii_letters(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return "".join(char for char in folded.upper() if "A" <= char <= "Z")
+
+
+def reviewed_commits(year: int) -> frozenset[str]:
+    """The current pin plus any earlier reviewed revision for a season."""
+    if year not in COMMITS:
+        return frozenset()
+    return frozenset((COMMITS[year], *EARLIER_REVIEWED_COMMITS.get(year, ())))
 
 
 class MissingBulkSourceError(ValueError):
@@ -143,7 +192,7 @@ class TracingInsightsProvider:
         self.now = now or (lambda: datetime.now(UTC))
         self.sleep = sleep
         self.limiter = _Limiter(monotonic, sleep)
-        self.event_name_overrides = event_name_overrides or {}
+        self.event_name_overrides = {**MIRROR_EVENT_FOLDERS, **(event_name_overrides or {})}
 
     def _read_json(self, url: str, commit: str) -> tuple[Any, dict[str, str | int]]:
         if not url.startswith("https://raw.githubusercontent.com/TracingInsights/"):
@@ -309,6 +358,93 @@ class TracingInsightsProvider:
                 frame[output_name] = source[source_name]
         return frame
 
+    @staticmethod
+    def _mirror_roster(
+        payload: Any, laps: pd.DataFrame, season: int
+    ) -> tuple[pd.DataFrame, dict[str, Any]]:
+        """Use a verified drivers.json as the practice roster when no DriverList is readable.
+
+        The mirror lists exactly the drivers with lap rows, so zero-lap entrants are
+        absent. Codes, car numbers, teams and surnames are cross-checked because this
+        replaces the DriverList subset check that rejected mirror sessions with
+        another series' timing codes. A full grid with two cars per team is labelled
+        as such; any other roster is labelled lap drivers only.
+        """
+        entries = payload.get("drivers") if isinstance(payload, dict) else None
+        if not isinstance(entries, list) or not entries:
+            raise SourceValidationError("drivers.json missing driver roster")
+        rows = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise SourceValidationError("drivers.json roster entry is not an object")
+            code = _placeholder_to_none(entry.get("driver"))
+            number = _placeholder_to_none(entry.get("dn"))
+            first = _placeholder_to_none(entry.get("fn"))
+            last = _placeholder_to_none(entry.get("ln"))
+            if not isinstance(code, str) or number is None or not isinstance(last, str):
+                raise SourceValidationError(
+                    "drivers.json roster needs a code, car number and surname for every driver"
+                )
+            code = code.strip()
+            surname = _ascii_letters(last)
+            exception = _CODE_SURNAME_EXCEPTIONS.get(code)
+            if (
+                not re.fullmatch(r"[A-Z]{3}", code)
+                or (exception is not None and surname != exception)
+                or (exception is None and not surname.startswith(code))
+            ):
+                raise SourceValidationError(f"drivers.json code {code} does not match surname {last}")
+            rows.append(
+                {
+                    "Abbreviation": code,
+                    "DriverNumber": str(number).strip(),
+                    "TeamName": _placeholder_to_none(entry.get("team")),
+                    "TeamColor": _placeholder_to_none(entry.get("tc")),
+                    "FullName": f"{first} {last}" if isinstance(first, str) else last,
+                }
+            )
+        roster = pd.DataFrame(rows)
+        if roster["Abbreviation"].duplicated().any() or roster["DriverNumber"].duplicated().any():
+            raise SourceValidationError("drivers.json roster repeats a driver code or car number")
+        if set(roster["Abbreviation"]) != set(laps["Driver"].astype(str)):
+            raise SourceValidationError("drivers.json roster differs from the session's lap drivers")
+        for row in roster.to_dict("records"):
+            driver_laps = laps.loc[laps["Driver"].astype(str).eq(row["Abbreviation"])]
+            if set(driver_laps["DriverNumber"].astype(str)) != {row["DriverNumber"]}:
+                raise SourceValidationError(
+                    f"drivers.json car number for {row['Abbreviation']} differs from its laps"
+                )
+            lap_teams = {canonical_team_id(team, season) for team in driver_laps["Team"]} - {None}
+            team = canonical_team_id(row["TeamName"], season)
+            if team is not None and lap_teams and lap_teams != {team}:
+                raise SourceValidationError(
+                    f"drivers.json team for {row['Abbreviation']} differs from its laps"
+                )
+        teams = roster["TeamName"].map(lambda value: canonical_team_id(value, season))
+        counts = teams.value_counts(dropna=False)
+        expected = SEASON_GRID_SIZE.get(season)
+        complete = (
+            expected is not None
+            and len(roster) == expected
+            and bool(teams.notna().all())
+            and bool(counts.eq(2).all())
+        )
+        coverage = {
+            "source": "TracingInsights drivers.json",
+            "full_grid": complete,
+            "drivers": len(roster),
+            "expected_grid": expected,
+            # Grid shortfall: zero-lap entrants, a wholly absent team, or a withdrawal.
+            "missing_entries": max(expected - len(roster), 0) if expected is not None else None,
+            # Listed teams with a single car; a wholly absent team cannot be named.
+            "short_teams": sorted(
+                team if isinstance(team, str) else "unknown"
+                for team, count in counts.items()
+                if count < 2 or not isinstance(team, str)
+            ),
+        }
+        return roster, coverage
+
     def fetch_session(self, year: int, event: str | int, session_type: str) -> RawSession:
         kind = session_type.upper()
         if kind not in SESSION_FOLDERS or year not in COMMITS:
@@ -363,26 +499,39 @@ class TracingInsightsProvider:
             str(code): str(by_code[code]) for code in laps["Driver"].unique() if by_code.get(code)
         }
         results = pd.DataFrame()
+        practice_roster_label = "FastF1 same-session DriverList"
+        practice_roster: dict[str, Any] = {}
         if kind.startswith("FP"):
+            roster_source: dict[str, str | int] | None
             try:
                 results, roster_source = self.practice_roster.fetch_driver_list(
                     year, round_number, kind
+                )
+            except SourceUnavailableError:
+                # F1's DriverList has needed an F1 TV sign-in since October 2026. The
+                # mirror's own roster replaces it only after cross-checks, and its label
+                # states whether zero-lap entrants could be missing.
+                results, practice_roster = self._mirror_roster(drivers, laps, year)
+                roster_source = None
+                practice_roster_label = (
+                    MIRROR_ROSTER_FULL if practice_roster["full_grid"] else MIRROR_ROSTER_PARTIAL
                 )
             except (SourceValidationError, httpx.HTTPError, OSError) as exc:
                 raise PracticeRosterUnavailableError(
                     f"{year}-{round_number:02d}-{kind} same-session FastF1 DriverList unavailable"
                 ) from exc
-            if (
-                results.empty
-                or "Abbreviation" not in results
-                or results["Abbreviation"].duplicated().any()
-            ):
-                raise PracticeRosterUnavailableError("same-session FastF1 DriverList invalid")
-            if not set(laps["Driver"]).issubset(set(results["Abbreviation"])):
-                raise PracticeRosterUnavailableError(
-                    "same-session FastF1 DriverList omits observed lap driver"
-                )
-            source_files.append(roster_source)
+            if roster_source is not None:
+                if (
+                    results.empty
+                    or "Abbreviation" not in results
+                    or results["Abbreviation"].duplicated().any()
+                ):
+                    raise PracticeRosterUnavailableError("same-session FastF1 DriverList invalid")
+                if not set(laps["Driver"]).issubset(set(results["Abbreviation"])):
+                    raise PracticeRosterUnavailableError(
+                        "same-session FastF1 DriverList omits observed lap driver"
+                    )
+                source_files.append(roster_source)
             for code in results["Abbreviation"].astype(str):
                 if by_code.get(code):
                     driver_ids[code] = str(by_code[code])
@@ -439,10 +588,14 @@ class TracingInsightsProvider:
         source_labels = {
             "laps": source,
             "weather": source,
-            "telemetry": source if telemetry else "not fetched; target-session telemetry excluded",
+            "telemetry": source
+            if telemetry
+            else "not fetched; target-session telemetry excluded"
+            if kind in {"Q", "R"}
+            else "not fetched; no accurate timed laps",
             "results": "Jolpica official classification"
             if kind in {"Q", "R"}
-            else "FastF1 same-session DriverList",
+            else practice_roster_label,
             "schedule": "FastF1 UTC event schedule; Jolpica event/circuit identity",
             "driver_identity": "Jolpica driverId with source driver code fallback",
         }
@@ -468,6 +621,7 @@ class TracingInsightsProvider:
             ),
             extraction_version="fastf1-merged-v1",
             telemetry_omission_reason="target-session telemetry excluded" if kind in {"Q", "R"} else None,
+            practice_roster=practice_roster,
         )
 
 

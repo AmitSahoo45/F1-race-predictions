@@ -14,7 +14,7 @@ import pandas as pd
 
 from .archive import index_published_snapshot, write_snapshot
 from .bulk_backfill import _save_report
-from .bulk_provider import COMMITS, TracingInsightsProvider, restore_source_stints
+from .bulk_provider import TracingInsightsProvider, restore_source_stints, reviewed_commits
 from .coverage import _latest_manifests
 from .job_control import JobControl, WorkStopped
 from .lap_summaries import (
@@ -45,9 +45,9 @@ def _restore_stints(
     if source is None:
         raise SourceValidationError("missing pinned lap source evidence")
     year = int(manifest.get("season", manifest["session_id"].split("-")[0]))
-    commit = COMMITS[year]
-    if source.get("commit") != commit or f"/{commit}/" not in source["url"]:
-        raise SourceValidationError("lap source is not the reviewed pinned revision")
+    commit = str(source.get("commit") or "")
+    if commit not in reviewed_commits(year) or f"/{commit}/" not in str(source["url"]):
+        raise SourceValidationError("lap source is not a reviewed pinned revision")
     payload, evidence = reader._read_json(source["url"], commit)
     control.check()
     if evidence.get("sha256") != source.get("sha256"):

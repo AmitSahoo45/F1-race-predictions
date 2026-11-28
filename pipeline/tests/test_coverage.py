@@ -107,6 +107,26 @@ def test_coverage_report_compares_completed_calendar_to_latest_immutable_files(
     assert "not historical availability" in report["availability_note"]
 
 
+def test_partial_mirror_practice_roster_is_counted_and_not_fully_covered(tmp_path):
+    roster = {
+        "source": "TracingInsights drivers.json", "full_grid": False, "drivers": 18,
+        "expected_grid": 20, "missing_entries": 2, "short_teams": ["audi"],
+    }
+    # complete=True mirrors the archived 2026-19-FP3: its laps cover every listed driver.
+    _snapshot(
+        tmp_path, "2025-01-FP1", "TracingInsights/2025@abc", completed=True, complete=True,
+        coverage_overrides={"practice_roster": roster},
+    )
+    _snapshot(tmp_path, "2025-01-Q", "FastF1", completed=True, complete=True)
+    report = build_coverage_report(tmp_path, [2025], now=NOW, calendar_provider=Calendar())
+    assert report["fully_covered_sessions"] == 1
+    assert report["partial_practice_roster_sessions"] == 1
+    assert report["partial_practice_roster_missing_entries"] == 2
+    assert report["partial_practice_rosters_by_session"] == {
+        "2025-01-FP1": {"drivers": 18, "expected_grid": 20, "missing_entries": 2}
+    }
+
+
 def test_coverage_counts_driver_sessions_and_separates_intentional_target_omission(tmp_path):
     _snapshot(
         tmp_path, "2025-01-FP1", "FastF1", completed=True, complete=False,

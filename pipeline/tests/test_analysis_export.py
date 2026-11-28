@@ -100,6 +100,54 @@ def test_export_analysis_uses_real_archive_tables_and_retains_dsq(tmp_path):
     }
 
 
+def test_partial_final_practice_hides_pace_of_absent_qualifying_entrants(tmp_path):
+    """A zero-lap entrant absent from a lap-drivers-only roster must not show older pace."""
+    from dataclasses import replace
+
+    starts = {
+        "FP1": "2025-03-14T01:30Z", "FP2": "2025-03-14T05:00Z",
+        "FP3": "2025-03-15T01:30Z", "Q": "2025-03-15T05:00Z",
+    }
+    entrants = {"FP1": ["NOR", "PIA", "DRU"], "FP2": ["NOR", "PIA"], "FP3": ["NOR"], "Q": ["NOR", "PIA"]}
+    numbers = {"NOR": "4", "PIA": "81", "DRU": "36"}
+
+    def session(kind):
+        raw = source_session(kind)
+        slower = pd.Timedelta(seconds=1 if kind == "FP2" else 0)
+        laps = pd.concat(
+            [
+                raw.laps.assign(Driver=code, DriverNumber=numbers[code], LapTime=raw.laps.LapTime + slower)
+                for code in entrants[kind]
+            ],
+            ignore_index=True,
+        )
+        results = pd.DataFrame(
+            [
+                {"Abbreviation": code, "DriverNumber": numbers[code], "TeamName": "McLaren",
+                 "Position": rank if kind == "Q" else pd.NA, "Status": "Finished" if kind == "Q" else None}
+                for rank, code in enumerate(entrants[kind], 1)
+            ]
+        )
+        start = pd.Timestamp(starts[kind])
+        return replace(
+            raw, laps=laps, results=results, session_start=start,
+            session_end=start + pd.Timedelta(hours=1),
+            practice_roster={"full_grid": False, "drivers": 1} if kind == "FP3" else {},
+        )
+
+    class Provider:
+        def fetch_session(self, _year, _event, kind):
+            return session(kind)
+
+    for kind in ("FP1", "FP2", "FP3", "Q"):
+        ingest_session(2025, 1, kind, tmp_path, fastf1_provider=Provider(), retrieved_at=NOW)
+    analysis, _ = export_analysis("2025-01", tmp_path)
+    pace = {driver.driver_id: driver.practice_pace_s for driver in analysis.drivers}
+    assert pace["nor"] == 92.0  # Final practice (FP3).
+    assert pace["pia"] is None  # In qualifying but absent from the partial FP3 roster.
+    assert pace["dru"] == 92.0  # Practice-only driver keeps his own latest session.
+
+
 def test_export_analysis_rejects_absent_event(tmp_path):
     with pytest.raises(ValueError, match="no archived"):
         export_analysis("2025-99", tmp_path)

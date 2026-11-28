@@ -111,6 +111,7 @@ def _fixture_transport(
     rate_limit_first: bool = False,
     missing_weather: bool = False,
     laps_payload: dict | None = None,
+    drivers_payload: dict | None = None,
 ):
     requested = []
     first = True
@@ -127,7 +128,7 @@ def _fixture_transport(
         elif name == "weather.json" and not missing_weather:
             payload = {"wAT": [22.0, 24.0], "wTT": [31.0, 33.0]}
         elif name == "drivers.json":
-            payload = {"drivers": [{"driver": "LEC"}, {"driver": "VER"}]}
+            payload = drivers_payload or {"drivers": [{"driver": "LEC"}, {"driver": "VER"}]}
         elif name in {"2_tel.json"}:
             payload = {
                 "tel": {
@@ -277,6 +278,245 @@ def test_practice_driver_list_keeps_zero_lap_entrant_without_target_results():
     assert pd.isna(absent["position"])
     assert raw.source_labels["results"] == "FastF1 same-session DriverList"
     assert coverage["session_complete"]
+
+
+def test_reviewed_revisions_are_full_shas_and_keep_superseded_2026_pin():
+    from f1forecast.bulk_provider import EARLIER_REVIEWED_COMMITS, reviewed_commits
+
+    def full_sha(value):
+        return len(value) == 40 and set(value) <= set("0123456789abcdef")
+
+    assert all(full_sha(commit) for commit in COMMITS.values())
+    for year, earlier in EARLIER_REVIEWED_COMMITS.items():
+        assert year in COMMITS
+        assert all(full_sha(commit) and commit != COMMITS[year] for commit in earlier)
+    # Rounds 2-15 of the archive cite the superseded 2026 revision.
+    assert "47909a8691e6af8131594f8ebf34cd0737a1e614" in reviewed_commits(2026)
+    assert COMMITS[2026] in reviewed_commits(2026)
+    assert reviewed_commits(2021) == frozenset()
+
+
+def test_default_mirror_folder_override_is_nfc_and_url_quoted(monkeypatch):
+    import unicodedata
+
+    from f1forecast.bulk_provider import MIRROR_EVENT_FOLDERS
+
+    assert all(unicodedata.is_normalized("NFC", name) for name in MIRROR_EVENT_FOLDERS.values())
+    assert MIRROR_EVENT_FOLDERS[(2026, 20)] == "São Paulo Grand Prix"
+    monkeypatch.setattr(
+        "f1forecast.bulk_provider.MIRROR_EVENT_FOLDERS", {(2022, 1): "São Paulo Grand Prix"}
+    )
+    transport, requested = _fixture_transport()
+    _provider(transport).fetch_session(2022, 1, "Q")
+    assert requested and all("/S%C3%A3o%20Paulo%20Grand%20Prix/" in url for url in requested)
+
+
+_MIRROR_ENTRIES = {
+    "LEC": {"team": "Ferrari", "dn": "16", "fn": "Charles", "ln": "Leclerc", "tc": "E8002D"},
+    "SAI": {"team": "Ferrari", "dn": "55", "fn": "Carlos", "ln": "Sainz", "tc": "E8002D"},
+    "VER": {"team": "Red Bull Racing", "dn": "1", "fn": "Max", "ln": "Verstappen", "tc": "3671C6"},
+    "PER": {"team": "Red Bull Racing", "dn": "11", "fn": "Sergio", "ln": "Pérez", "tc": "None"},
+}
+
+
+def _mirror_laps(codes):
+    rows = [(code, lap) for code in codes for lap in (1, 2)]
+    return {
+        "drv": [code for code, _ in rows],
+        "dNum": [_MIRROR_ENTRIES[code]["dn"] for code, _ in rows],
+        "team": [_MIRROR_ENTRIES[code]["team"] for code, _ in rows],
+        "lap": [lap for _, lap in rows],
+        "time": [93.0 if lap == 1 else 92.0 for _, lap in rows],
+        "iacc": [True] * len(rows),
+        "del": [False] * len(rows),
+        "lSD": [f"2022-03-18T12:{5 + index:02d}:00" for index in range(len(rows))],
+        "lST": [300.0 + 60 * index for index in range(len(rows))],
+    }
+
+
+def _mirror_drivers(codes, **changes):
+    return {
+        "drivers": [
+            {"driver": code, **_MIRROR_ENTRIES[code], **changes.get(code, {})} for code in codes
+        ]
+    }
+
+
+def _without_driver_list(provider):
+    from f1forecast.providers import SourceUnavailableError
+
+    class NoDriverList(type(provider.practice_roster)):
+        def fetch_driver_list(self, year, event, session_type):
+            raise SourceUnavailableError("FastF1 DriverList unavailable (HTTP 401)")
+
+    provider.practice_roster = NoDriverList()
+    return provider
+
+
+def test_practice_roster_uses_verified_mirror_full_grid_when_driver_list_is_unavailable(
+    monkeypatch,
+):
+    from f1forecast.bulk_provider import MIRROR_ROSTER_FULL
+
+    codes = ["LEC", "SAI", "VER", "PER"]
+    monkeypatch.setattr("f1forecast.bulk_provider.SEASON_GRID_SIZE", {2022: 4})
+    transport, requested = _fixture_transport(
+        laps_payload=_mirror_laps(codes), drivers_payload=_mirror_drivers(codes)
+    )
+    raw = _without_driver_list(_provider(transport)).fetch_session(2022, 1, "FP1")
+    assert raw.results["Abbreviation"].tolist() == codes
+    assert raw.results.set_index("Abbreviation").loc["PER", "FullName"] == "Sergio Pérez"
+    assert pd.isna(raw.results.set_index("Abbreviation").loc["PER", "TeamColor"])
+    assert raw.source_labels["results"] == MIRROR_ROSTER_FULL
+    assert raw.practice_roster["full_grid"] is True
+    assert not any("DriverList" in str(item["url"]) for item in raw.source_files)
+    assert any(url.endswith("/drivers.json") for url in requested)
+    _, _, coverage = normalize_session(raw, datetime(2026, 9, 26, tzinfo=UTC))
+    assert coverage["practice_roster"]["drivers"] == 4
+    assert coverage["session_complete"]
+
+
+def test_partial_mirror_practice_roster_is_labelled_lap_drivers_only():
+    from f1forecast.bulk_provider import MIRROR_ROSTER_PARTIAL
+
+    codes = ["LEC", "VER"]
+    transport, _ = _fixture_transport(
+        laps_payload=_mirror_laps(codes), drivers_payload=_mirror_drivers(codes)
+    )
+    raw = _without_driver_list(_provider(transport)).fetch_session(2022, 1, "FP1")
+    assert raw.source_labels["results"] == MIRROR_ROSTER_PARTIAL
+    assert raw.practice_roster["full_grid"] is False
+    assert raw.practice_roster["expected_grid"] == 20
+    assert raw.practice_roster["missing_entries"] == 18
+    assert raw.practice_roster["short_teams"] == ["ferrari", "red_bull_racing"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        # Another series' timing code over the F1 driver's identity (2025-16-FP1 style).
+        ({"VER": {"driver": "BAD"}}, "does not match surname"),
+        ({"VER": {"dn": "33"}}, "car number for VER differs"),
+        ({"VER": {"team": "Ferrari"}}, "team for VER differs"),
+        ({"VER": {"dn": "None"}}, "needs a code, car number and surname"),
+    ],
+)
+def test_mirror_practice_roster_rejects_identities_it_cannot_verify(changes, message):
+    codes = ["LEC", "VER"]
+    laps = _mirror_laps(codes)
+    if changes.get("VER", {}).get("driver") == "BAD":
+        laps["drv"] = ["BAD" if code == "VER" else code for code in laps["drv"]]
+    drivers = _mirror_drivers(codes, **changes)
+    transport, _ = _fixture_transport(laps_payload=laps, drivers_payload=drivers)
+    with pytest.raises(ValueError, match=message) as error:
+        _without_driver_list(_provider(transport)).fetch_session(2022, 1, "FP1")
+    assert type(error.value).__name__ == "SourceValidationError"
+
+
+_GRID_2026 = [
+    ("NOR", "1", "McLaren", "Lando", "Norris"), ("PIA", "81", "McLaren", "Oscar", "Piastri"),
+    ("VER", "3", "Red Bull Racing", "Max", "Verstappen"),
+    ("HAD", "6", "Red Bull Racing", "Isack", "Hadjar"),
+    ("LEC", "16", "Ferrari", "Charles", "Leclerc"), ("HAM", "44", "Ferrari", "Lewis", "Hamilton"),
+    ("RUS", "63", "Mercedes", "George", "Russell"),
+    ("ANT", "12", "Mercedes", "Andrea Kimi", "Antonelli"),
+    ("ALO", "14", "Aston Martin", "Fernando", "Alonso"),
+    ("STR", "18", "Aston Martin", "Lance", "Stroll"),
+    ("GAS", "10", "Alpine", "Pierre", "Gasly"), ("COL", "43", "Alpine", "Franco", "Colapinto"),
+    ("ALB", "23", "Williams", "Alexander", "Albon"), ("SAI", "55", "Williams", "Carlos", "Sainz"),
+    ("LAW", "30", "Racing Bulls", "Liam", "Lawson"),
+    ("LIN", "41", "Racing Bulls", "Arvid", "Lindblad"),
+    ("OCO", "31", "Haas F1 Team", "Esteban", "Ocon"),
+    ("BEA", "87", "Haas F1 Team", "Oliver", "Bearman"),
+    ("HUL", "27", "Audi", "Nico", "Hülkenberg"), ("BOR", "5", "Audi", "Gabriel", "Bortoleto"),
+    ("PER", "11", "Cadillac", "Sergio", "Pérez"), ("BOT", "77", "Cadillac", "Valtteri", "Bottas"),
+]
+
+
+def _roster_inputs(grid, *, entries=None):
+    laps = pd.DataFrame(
+        {"Driver": code, "DriverNumber": number, "Team": team} for code, number, team, *_ in grid
+    )
+    drivers = {
+        "drivers": entries
+        if entries is not None
+        else [
+            {"driver": code, "dn": number, "team": team, "fn": first, "ln": last, "tc": "None"}
+            for code, number, team, first, last in grid
+        ]
+    }
+    return drivers, laps
+
+
+def test_real_2026_full_grid_and_mexico_style_partial_grid_without_patching():
+    drivers, laps = _roster_inputs(_GRID_2026)
+    roster, coverage = TracingInsightsProvider._mirror_roster(drivers, laps, 2026)
+    assert len(roster) == 22 and coverage["full_grid"] is True
+    assert coverage["missing_entries"] == 0 and coverage["short_teams"] == []
+    partial = [row for row in _GRID_2026 if row[0] not in {"BOR", "PER"}]  # Zero-lap entrants.
+    drivers, laps = _roster_inputs(partial)
+    _, coverage = TracingInsightsProvider._mirror_roster(drivers, laps, 2026)
+    assert coverage["full_grid"] is False and coverage["drivers"] == 20
+    assert coverage["missing_entries"] == 2 and coverage["short_teams"] == ["audi", "cadillac"]
+
+
+def _with(grid, target, **changes):
+    order = ("code", "number", "team", "first", "last")
+    return [
+        tuple(changes.get(key, value) for key, value in zip(order, row, strict=True))
+        if row[0] == target
+        else row
+        for row in grid
+    ]
+
+
+@pytest.mark.parametrize(
+    ("grid", "extra_entries", "message"),
+    [
+        (_GRID_2026, [{"driver": "NOR", "dn": "4", "ln": "Norris"}], "repeats a driver code"),
+        (_GRID_2026, [{"driver": "DOO", "dn": "7", "ln": "Doohan"}], "differs from the session"),
+        (_with(_GRID_2026, "VER", code="VERS"), [], "does not match surname"),
+        (_with(_GRID_2026, "VER", code="V"), [], "does not match surname"),
+        (_with(_GRID_2026, "VER", code="MSC"), [], "does not match surname"),
+        (_with(_GRID_2026, "NOR", last="None"), [], "needs a code, car number and surname"),
+    ],
+)
+def test_mirror_roster_rejects_unverifiable_identities(grid, extra_entries, message):
+    drivers, laps = _roster_inputs(grid)
+    drivers["drivers"] += [{"team": "Alpine", "fn": "X", **entry} for entry in extra_entries]
+    with pytest.raises(ValueError, match=message):
+        TracingInsightsProvider._mirror_roster(drivers, laps, 2026)
+
+
+def test_mirror_roster_rejects_a_lap_driver_missing_from_drivers_json():
+    drivers, laps = _roster_inputs(_GRID_2026)
+    drivers["drivers"] = drivers["drivers"][1:]
+    with pytest.raises(ValueError, match="differs from the session's lap drivers"):
+        TracingInsightsProvider._mirror_roster(drivers, laps, 2026)
+
+
+def test_mirror_roster_accepts_real_code_exceptions_accents_and_team_aliases():
+    grid = [
+        ("MSC", "47", "Haas F1 Team", "Mick", "Schumacher"),
+        ("LEL", "39", "Ferrari", "Arthur", "Leclerc"),
+        ("DEV", "21", "Williams", "Nyck", "de Vries"),
+        ("CAM", "51", "Haas F1 Team", "Rafael", "Câmara"),
+    ]
+    drivers, laps = _roster_inputs(grid)
+    roster, _ = TracingInsightsProvider._mirror_roster(drivers, laps, 2026)
+    assert roster["FullName"].tolist() == [
+        "Mick Schumacher", "Arthur Leclerc", "Nyck de Vries", "Rafael Câmara",
+    ]
+    # Jolpica-style and timing-style names of one 2025 team are the same canonical team.
+    drivers, laps = _roster_inputs([("LAW", "30", "Racing Bulls", "Liam", "Lawson")])
+    drivers["drivers"][0]["team"] = "RB F1 Team"
+    TracingInsightsProvider._mirror_roster(drivers, laps, 2025)
+
+
+def test_minimal_mirror_roster_without_numbers_cannot_replace_driver_list():
+    transport, _ = _fixture_transport()  # {"driver"} only, like 2023/2024 minimal files.
+    with pytest.raises(ValueError, match="needs a code, car number and surname"):
+        _without_driver_list(_provider(transport)).fetch_session(2022, 1, "FP1")
 
 
 def test_duplicate_bulk_lap_identity_is_an_expected_source_failure():

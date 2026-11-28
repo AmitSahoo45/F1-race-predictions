@@ -364,6 +364,8 @@ def normalize_session(
         raw.completed and telemetry_satisfied and not missing_results and missing_teams.empty
     )
     coverage["missing_results"] = bool(missing_results)
+    if raw.practice_roster:
+        coverage["practice_roster"] = dict(raw.practice_roster)
     return summary, tables, coverage
 
 
@@ -433,9 +435,16 @@ def ingest_session(
         unmatched_identities = sorted(fastf1_codes - raw.driver_ids.keys())
         sources["driver_identity"] = "Jolpica driverId with FastF1 code fallback"
     else:
-        sources["driver_identity"] = (
-            f"{raw.source} driver IDs" if raw.driver_ids else f"{raw.source} driver code"
-        )
+        if "driver_identity" not in raw.source_labels:
+            sources["driver_identity"] = (
+                f"{raw.source} driver IDs" if raw.driver_ids else f"{raw.source} driver code"
+            )
+        # A provider that resolves identities itself (the pinned mirror maps only codes
+        # Jolpica knows) leaves any other code on the code-derived fallback: flag it.
+        observed_codes = set(raw.laps["Driver"].dropna().astype(str))
+        if "Abbreviation" in raw.results:
+            observed_codes.update(raw.results["Abbreviation"].dropna().astype(str))
+        unmatched_identities = sorted(observed_codes - raw.driver_ids.keys())
     retrieved = retrieved_at or datetime.now(UTC)
     summary, tables, coverage = normalize_session(raw, retrieved, provenance=provenance)
     coverage["unmatched_identity_drivers"] = unmatched_identities

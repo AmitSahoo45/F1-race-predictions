@@ -36,6 +36,17 @@ Windows restricted environments can require an elevated tool execution for Pytho
 
 The pipeline exposes commands for cached, resumable ingestion. Direct FastF1 downloads honor its provider limits; the historical archive and its coverage are documented separately in [data feasibility](docs/data-feasibility.md). Raw archives stay local.
 
+> Since October 2026 F1's timing archive serves only signed-in, paying F1 TV subscribers. Direct FastF1 downloads (`ingest`, `backfill`, scheduled ticks) therefore fail closed with "FastF1 could not load timing data" for any session that is not already cached.
+>
+> A completed weekend can still be imported from the TracingInsights mirror from 24 hours after its race. The mirror revision pinned in `COMMITS` (`pipeline/src/f1forecast/bulk_provider.py`) must contain that weekend; a new pin needs an overlap check of the files already archived. Then run:
+>
+> ```powershell
+> uv run python -m f1forecast.bulk_backfill --years 2026 --rounds 22 --sessions FP1 FP2 FP3 Q R
+> uv run f1forecast publish-history --offline --snapshot-files --reports models/approved/_shared/evaluation-qualifying-60d004bcce1b.json models/approved/_shared/evaluation-race-8d85ff33aa38.json
+> ```
+>
+> Pass the evaluation reports of the approved release. Sprint sessions (SQ, S) cannot be imported this way. Without FastF1's driver list, practice entry lists come from the mirror and leave out drivers who ran no laps; such sessions are labelled "lap drivers only".
+
 ```powershell
 # Inspect one real session first: Bahrain 2025 FP1.
 uv run f1forecast ingest 2025 4 FP1
@@ -95,9 +106,9 @@ The workflows are ready for a public GitHub repository, but no repository has be
 1. Push reviewed code and derived release artifacts to your repository.
 2. Select **GitHub Actions** as the repository's Pages build source.
 3. Run **Deploy static site**. Its build receives the correct project `basePath`.
-4. The workflow polls at minutes 3, 13, 23, 33, 43 and 53 from Thursday through Monday UTC and runs a once-daily calendar check on Tuesday and Wednesday UTC, saving the archive cache only when session files change. GitHub may delay these runs; three nominal attempts per forecast window are not guaranteed. Completed-session refreshes run outside forecast windows and without an approved model. Observation-only changes also trigger deployment; unchanged data creates no commit. Check `available_sessions`, `pending_sessions`, `updated_analyses` and `errors` in the execution summary. If scheduling is delayed, manually dispatch `forecast.yml`; forecast issuance still requires the run to finish before the cutoff.
+4. The workflow polls at minutes 3, 13, 23, 33, 43 and 53 from Thursday through Monday UTC and runs a once-daily calendar check on Tuesday and Wednesday UTC, saving the archive cache only when session files change. GitHub may delay these runs; three nominal attempts per forecast window are not guaranteed. Completed-session refreshes run outside forecast windows and without an approved model. Observation-only changes also trigger deployment; unchanged data creates no commit. Check `available_sessions`, `pending_sessions`, `updated_analyses` and `errors` in the execution summary. Each recorded error appears as a workflow warning. A crashed tick fails the run. A run in which a target passes its cutoff without a forecast publishes its changes and then fails its final `alert` job, so GitHub sends a failure notification. If scheduling is delayed, manually dispatch `forecast.yml`; forecast issuance still requires the run to finish before the cutoff.
 
-The forecast workflow preserves its cache, serializes publication, verifies existing forecast hashes and explicitly deploys the new publication commit. GitHub scheduling is best effort; runs may be delayed or disabled after repository inactivity. Check the workflow summary and the forecast's recorded cutoff. No paid service or secret is needed for historical ingestion.
+The forecast workflow preserves its cache, serializes publication, verifies existing forecast hashes and explicitly deploys the new publication commit. GitHub scheduling is best effort; runs may be delayed or disabled after repository inactivity. Check the workflow summary and the forecast's recorded cutoff. No paid service or secret is needed for cached sessions or the pinned mirror. Direct FastF1 downloads of new sessions now need a paid F1 TV subscription, with its credentials stored as repository secrets for CI; this project does not use that yet.
 
 ## Structure and contracts
 

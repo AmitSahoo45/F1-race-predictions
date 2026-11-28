@@ -68,6 +68,23 @@ def export_analysis(
             if x is not None and y is not None:
                 circuit_points.append((x, y))
     summary = pd.concat([rows for _, rows, _ in snapshots], ignore_index=True)
+    # A lap-drivers-only practice roster omits zero-lap entrants, which F1's DriverList
+    # kept as rows without pace. Qualifying entrants absent from such a final practice
+    # session therefore show no pace, as before, instead of an earlier session's.
+    final_practice = next(
+        (item for item in reversed(snapshots) if item[0]["session_type"] in PRACTICE), None
+    )
+    hidden_pace: set[str] = set()
+    if final_practice is not None and (
+        final_practice[0].get("coverage", {}).get("practice_roster", {}).get("full_grid") is False
+    ):
+        qualifying = {
+            str(driver)
+            for manifest, rows, _ in snapshots
+            if manifest["session_type"] == "Q"
+            for driver in _column(rows, "driver_id")
+        }
+        hidden_pace = qualifying - {str(driver) for driver in _column(final_practice[1], "driver_id")}
     drivers = []
     traces = []
     for driver_id, history in summary.groupby("driver_id", sort=True):
@@ -142,7 +159,9 @@ def export_analysis(
         drivers.append(
             DriverAnalysis(
                 driver_id=str(driver_id),
-                practice_pace_s=_finite(latest["pace_s"]) if latest is not None else None,
+                practice_pace_s=_finite(latest["pace_s"])
+                if latest is not None and str(driver_id) not in hidden_pace
+                else None,
                 long_run_pace_s=_finite(long_run["long_run_pace_s"])
                 if long_run is not None
                 else None,

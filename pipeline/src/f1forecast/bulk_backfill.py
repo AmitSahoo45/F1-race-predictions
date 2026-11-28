@@ -17,6 +17,7 @@ from typing import Any
 
 from .bulk_provider import (
     COMMITS,
+    EARLIER_REVIEWED_COMMITS,
     MissingBulkSourceError,
     PracticeRosterUnavailableError,
     TracingInsightsProvider,
@@ -97,7 +98,19 @@ def run_bulk_backfill(
         "reference_time": reference.isoformat(),
         "status": "running",
         "stop_at": stop_at.isoformat() if stop_at else None,
+        "requested": {
+            "years": list(years),
+            "rounds": sorted(f"{year}-{number:02d}" for year, number in rounds)
+            if rounds is not None
+            else None,
+            "session_types": list(session_types),
+        },
         "pinned_revisions": {str(year): COMMITS[year] for year in years},
+        "earlier_reviewed_revisions": {
+            str(year): list(EARLIER_REVIEWED_COMMITS[year])
+            for year in years
+            if EARLIER_REVIEWED_COMMITS.get(year)
+        },
         "counts": {"skipped": 0, "bulk": 0, "direct": 0, "direct_fallback": 0, "failed": 0},
         "sessions": [],
     }
@@ -227,6 +240,12 @@ def main() -> None:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--years", nargs="+", type=int, default=[2022, 2023, 2024, 2025, 2026])
     parser.add_argument(
+        "--rounds",
+        nargs="+",
+        type=int,
+        help="Only these official round numbers within each requested year",
+    )
+    parser.add_argument(
         "--sessions",
         nargs="+",
         choices=["FP1", "FP2", "FP3", "SQ", "S", "Q", "R"],
@@ -242,6 +261,9 @@ def main() -> None:
         args.archive,
         years=tuple(args.years),
         report_path=args.report,
+        rounds={(year, number) for year in args.years for number in args.rounds}
+        if args.rounds
+        else None,
         session_types=tuple(args.sessions),
         stop_at=args.stop_at,
         stop_file=args.stop_file,

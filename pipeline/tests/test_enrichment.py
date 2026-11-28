@@ -136,6 +136,29 @@ def test_source_hash_change_is_reported_without_writing_a_snapshot(tmp_path):
     assert len(list((archive / "snapshots").glob("*/manifest.json"))) == 1
 
 
+def test_snapshot_from_an_earlier_reviewed_revision_stays_restorable(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    _, payload, evidence = _archive(archive)
+    # A later, revalidated pin supersedes the revision this snapshot cites.
+    monkeypatch.setitem(COMMITS, 2022, "f" * 40)
+    monkeypatch.setattr(
+        "f1forecast.bulk_provider.EARLIER_REVIEWED_COMMITS", {2022: (evidence["commit"],)}
+    )
+    report = _run(archive, tmp_path / "progress.json", Reader(payload, evidence))
+    assert report["status"] == "completed"
+    assert latest_snapshot(archive, "2022-01-FP1")[2]["laps"].Stint.tolist() == [1] * 6
+
+
+def test_snapshot_citing_an_unreviewed_revision_is_rejected(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    old, payload, evidence = _archive(archive)
+    monkeypatch.setitem(COMMITS, 2022, "f" * 40)
+    report = _run(archive, tmp_path / "progress.json", Reader(payload, evidence))
+    assert report["status"] == "completed_with_failures"
+    assert "not a reviewed pinned revision" in report["sessions"][0]["error"]
+    assert latest_snapshot(archive, "2022-01-FP1")[0] == old
+
+
 def test_stop_during_download_saves_checkpoint_and_resumes_once(tmp_path):
     archive = tmp_path / "archive"
     old, payload, evidence = _archive(archive)

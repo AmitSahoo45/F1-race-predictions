@@ -15,6 +15,7 @@ from f1forecast.providers import (
     FastF1Provider,
     JolpicaProvider,
     RawSession,
+    SourceUnavailableError,
     _fastest_lap_trace,
     session_is_complete,
 )
@@ -225,6 +226,186 @@ def test_fastf1_driver_list_reuses_one_schedule_lookup_per_year(tmp_path, monkey
     provider.fetch_driver_list(2031, 1, "FP1")
     provider.fetch_driver_list(2031, 1, "FP2")
     assert schedule_calls == [2031]
+
+
+def test_fastf1_session_without_timing_data_fails_closed_as_source_unavailable(
+    tmp_path, monkeypatch
+):
+    """Reproduces the 401 archive: load() only logs, the first data access raises."""
+    from fastf1.exceptions import DataNotLoadedError
+
+    class Session:
+        def __init__(self):
+            self.event = {"RoundNumber": 17, "Location": "Marina Bay"}
+            self.date = pd.Timestamp("2026-10-09T09:30:00Z")
+
+        def load(self, **_kwargs):
+            return None  # FastF1 logs "Failed to load timing data" and continues.
+
+        @property
+        def laps(self):
+            raise DataNotLoadedError("The data you are trying to access has not been loaded yet.")
+
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1.get_session", lambda *_args: Session())
+    with pytest.raises(
+        SourceUnavailableError, match="could not load timing data for 2026 17 FP1"
+    ) as error:
+        FastF1Provider(tmp_path, sleep=lambda _s: None).fetch_session(2026, 17, "FP1")
+    assert isinstance(error.value, RuntimeError)  # Every caller's per-session handler catches it.
+    assert isinstance(error.value.__cause__, DataNotLoadedError)
+    assert "F1 TV sign-in" in str(error.value)
+
+
+def test_fastf1_debug_mode_load_error_is_source_unavailable(tmp_path, monkeypatch):
+    """With FASTF1_DEBUG set, load() raises the first loader's error instead of logging it."""
+    from fastf1._api import SessionNotAvailableError
+
+    class Session:
+        def load(self, **_kwargs):
+            raise SessionNotAvailableError("No data for this session!")
+
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1.get_session", lambda *_args: Session())
+    with pytest.raises(SourceUnavailableError, match="could not load timing data") as error:
+        FastF1Provider(tmp_path, sleep=lambda _s: None).fetch_session(2026, 18, "FP1")
+    assert isinstance(error.value.__cause__, SessionNotAvailableError)
+
+
+def test_cli_backfill_records_unavailable_sessions_and_continues(tmp_path, monkeypatch):
+    from f1forecast import cli
+    from test_bulk_provider import _race
+
+    attempts = []
+
+    def unavailable(year, event, kind, *_args, **_kwargs):
+        attempts.append(kind)
+        raise SourceUnavailableError(f"FastF1 could not load timing data for {year} {event} {kind}.")
+
+    monkeypatch.setattr(
+        "f1forecast.providers.JolpicaProvider.fetch_races",
+        lambda _self, year: [_race()] if year == 2022 else [],
+    )
+    monkeypatch.setattr("f1forecast.ingestion.ingest_session", unavailable)
+    code = cli.main(
+        ["backfill", "--start-year", "2022", "--end-year", "2022", "--archive", str(tmp_path)]
+    )
+    assert code == 1
+    assert attempts == ["FP1", "FP2", "FP3", "Q", "R"]  # One unavailable session never stops it.
+    failures = json.loads((tmp_path / "backfill-failures.json").read_text(encoding="utf-8"))
+    assert [row["session"] for row in failures] == [f"2022-01-{kind}" for kind in attempts]
+    assert all("could not load timing data" in row["error"] for row in failures)
+
+
+def test_fastf1_requests_get_a_deadline_and_skip_the_dead_mirror(tmp_path, monkeypatch):
+    """The FastF1 mirror stalled an import indefinitely on 28 November 2026."""
+    import requests
+    from f1forecast.providers import (
+        FASTF1_REQUEST_TIMEOUT_S,
+        _configure_fastf1,
+        _DefaultTimeoutAdapter,
+    )
+    from fastf1 import _api
+
+    monkeypatch.setattr(_api, "base_url_mirror", _api.base_url_mirror)  # Restored afterwards.
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    session = requests.Session()
+    monkeypatch.setattr("fastf1.Cache._requests_session", session)
+    monkeypatch.setattr("fastf1.Cache._requests_session_cached", None)
+    _configure_fastf1(tmp_path)
+    _configure_fastf1(tmp_path)  # Idempotent.
+    assert _api.base_url_mirror == _api.base_url
+    adapter = session.get_adapter("https://livetiming.formula1.com/static/x")
+    assert isinstance(adapter, _DefaultTimeoutAdapter)
+
+    sent = []
+    monkeypatch.setattr(
+        "requests.adapters.HTTPAdapter.send",
+        lambda self, request, **kwargs: sent.append(kwargs["timeout"]),
+    )
+    adapter.send(requests.Request("GET", "https://example.invalid/").prepare())
+    adapter.send(requests.Request("GET", "https://example.invalid/").prepare(), timeout=3)
+    assert sent == [FASTF1_REQUEST_TIMEOUT_S, 3]
+
+
+def test_fastf1_cached_session_keeps_deadline_and_serves_cache_offline(tmp_path, monkeypatch):
+    """The production path: FastF1's requests-cache session with the mounted adapter."""
+    import io
+
+    import fastf1
+    import requests
+    from f1forecast.providers import FASTF1_REQUEST_TIMEOUT_S, _configure_fastf1
+    from fastf1 import _api
+    from requests.adapters import HTTPAdapter
+    from urllib3.response import HTTPResponse
+
+    for name in ("_CACHE_DIR", "_requests_session_cached", "_tmp_disabled", "_ci_mode"):
+        monkeypatch.setattr(fastf1.Cache, name, getattr(fastf1.Cache, name))  # Restored later.
+    monkeypatch.setattr(_api, "base_url_mirror", _api.base_url_mirror)
+    sent = []
+    offline = {"on": False}
+
+    def fake_send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        sent.append(timeout)
+        if offline["on"]:
+            raise requests.exceptions.ConnectionError("network unavailable")
+        body = b'{"ok": true}'
+        raw = HTTPResponse(
+            body=io.BytesIO(body),
+            headers={"Content-Type": "application/json", "Content-Length": str(len(body))},
+            status=200,
+            preload_content=False,
+            decode_content=False,
+            request_method=request.method,
+            request_url=request.url,
+        )
+        return self.build_response(request, raw)
+
+    monkeypatch.setattr(HTTPAdapter, "send", fake_send)
+    cache = tmp_path / "cache"
+    cache.mkdir()  # FastF1Provider creates it before configuring FastF1.
+    _configure_fastf1(cache)
+    url = "https://livetiming.formula1.com/static/2026/example/SessionInfo.json"
+    first = fastf1.Cache.requests_get(url)
+    assert first.status_code == 200 and sent == [FASTF1_REQUEST_TIMEOUT_S]
+    _configure_fastf1(cache)  # A later configure builds a fresh cached session.
+    offline["on"] = True
+    cached = fastf1.Cache.requests_get(url)
+    assert cached.status_code == 200 and getattr(cached, "from_cache", False)
+    assert sent == [FASTF1_REQUEST_TIMEOUT_S]  # Served offline with no network call.
+
+
+def test_fastf1_programming_error_during_load_is_not_translated(tmp_path, monkeypatch):
+    class Session:
+        def load(self, **_kwargs):
+            raise TypeError("unexpected programming error")
+
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1.get_session", lambda *_args: Session())
+    with pytest.raises(TypeError, match="unexpected programming error"):
+        FastF1Provider(tmp_path, sleep=lambda _s: None).fetch_session(2026, 18, "FP1")
+
+
+def test_fastf1_driver_list_without_archive_access_is_source_unavailable(tmp_path, monkeypatch):
+    from fastf1._api import SessionNotAvailableError
+
+    class Session:
+        api_path = "/static/2026/2026-10-11_Singapore_Grand_Prix/2026-10-09_Practice_1/"
+
+    def unavailable(_path):
+        raise SessionNotAvailableError("No data for this session!")
+
+    monkeypatch.setattr(
+        "fastf1.get_event_schedule",
+        lambda _year, **_kwargs: SimpleNamespace(
+            get_event_by_round=lambda _round: SimpleNamespace(get_session=lambda _kind: Session())
+        ),
+    )
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1._api.driver_info", unavailable)
+    with pytest.raises(SourceUnavailableError, match="DriverList unavailable") as error:
+        FastF1Provider(tmp_path).fetch_driver_list(2026, 17, "FP1")
+    assert isinstance(error.value.__cause__, SessionNotAvailableError)
 
 
 def test_fastf1_schedule_uses_utc_session_date_and_records_source_hash(tmp_path, monkeypatch):
@@ -873,6 +1054,26 @@ def test_jolpica_identity_join_uses_stable_driver_id(tmp_path):
     )
     assert snapshot.summary.iloc[0]["driver_id"] == "norris"
     assert snapshot.manifest["coverage"]["unmatched_identity_drivers"] == []
+
+
+def test_self_resolved_identities_flag_codes_without_a_stable_id(tmp_path):
+    """The mirror path resolves ids itself; an unknown code must not pass silently."""
+    raw = raw_session()
+    extra = raw.laps.iloc[[0]].assign(Driver="HIR", DriverNumber="50", LapNumber=1)
+    raw.laps = pd.concat([raw.laps, extra], ignore_index=True)
+    raw.driver_ids = {"NOR": "norris"}  # Jolpica's season list lacked HIR.
+    raw.source_labels = {"driver_identity": "Jolpica driverId with source driver code fallback"}
+
+    class MirrorLike:
+        def fetch_session(self, *_args):
+            return raw
+
+    snapshot = ingest_session(
+        2025, 1, "FP1", tmp_path, fastf1_provider=MirrorLike(), retrieved_at=NOW
+    )
+    coverage = snapshot.manifest["coverage"]
+    assert coverage["unmatched_identity_drivers"] == ["HIR"]
+    assert snapshot.sources["driver_identity"].startswith("Jolpica driverId")
 
 
 def test_in_progress_race_snapshot_is_marked_incomplete_and_refetched(tmp_path):

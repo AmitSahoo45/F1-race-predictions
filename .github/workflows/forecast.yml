@@ -14,12 +14,20 @@ permissions:
 concurrency:
   group: forecast-publication
   cancel-in-progress: false
+defaults:
+  run:
+    # An explicit bash shell runs with -eo pipefail, so a crash on the left of
+    # `| tee` fails the step instead of being reported as a successful run.
+    shell: bash
 jobs:
   forecast:
     runs-on: ubuntu-latest
+    # A stalled provider read must not hold the publication queue for GitHub's 6-hour limit.
+    timeout-minutes: 45
     outputs:
       changed: ${{ steps.publish.outputs.changed }}
       published_sha: ${{ steps.publish.outputs.published_sha }}
+      lost: ${{ steps.surface.outputs.lost }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,7 +66,47 @@ jobs:
               print(f"fingerprint={digest.hexdigest()}")
           PY
       - name: Refresh completed sessions and issue eligible forecasts
-        run: uv run --no-dev f1forecast tick --refresh-calendar | tee "$RUNNER_TEMP/forecast-run.json"
+        run: |
+          set -o pipefail
+          uv run --no-dev f1forecast tick --refresh-calendar | tee "$RUNNER_TEMP/forecast-run.json"
+      - name: Surface session and forecast errors
+        id: surface
+        if: always()
+        # Reporting must never block the cache, validation or publication steps.
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          def escape(text, *, prop=False):
+              text = str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+          path = Path(os.environ["RUNNER_TEMP"]) / "forecast-run.json"
+          try:
+              report = json.loads(path.read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              print("::warning title=Forecast tick::No readable tick report was recorded.")
+              raise SystemExit(0)
+          report = report if isinstance(report, dict) else {}
+          errors = report.get("errors", [])
+          for error in errors:
+              where = "/".join(
+                  str(error[key]) for key in ("event", "session", "target") if error.get(key)
+              )
+              title = escape(f"Forecast tick {where}".strip(), prop=True)
+              print(f"::warning title={title}::{escape(error.get('reason', 'unknown error'))}")
+          # A target that passed its cutoff in this run without a forecast is lost for good.
+          lost = [str(item) for item in report.get("unavailable", [])]
+          for item in lost:
+              print(f"::warning title=Forecast lost {escape(item, prop=True)}::"
+                    f"{escape(item)} passed its cutoff without an issued forecast.")
+          print(f"{len(errors)} recorded tick error(s); {len(lost)} target(s) lost.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"lost={len(lost)}\n")
+          PY
       - name: Check whether local archive cache changed
         id: archive_state
         env:
@@ -116,10 +164,29 @@ jobs:
           fi
       - name: Execution summary
         if: always()
-        run: cat "$RUNNER_TEMP/forecast-run.json" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -s "$RUNNER_TEMP/forecast-run.json" ]; then
+            cat "$RUNNER_TEMP/forecast-run.json" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No tick output was recorded." >> "$GITHUB_STEP_SUMMARY"
+          fi
   deploy:
     needs: forecast
     if: needs.forecast.outputs.changed == 'true'
     uses: ./.github/workflows/deploy.yml
     with:
       ref: ${{ needs.forecast.outputs.published_sha }}
+  alert:
+    # Runs after publication and deployment so that it never blocks them. A red run
+    # makes GitHub send its failure notification when a forecast window was lost.
+    needs: [forecast, deploy]
+    if: >-
+      always() && needs.forecast.outputs.lost != '' && needs.forecast.outputs.lost != '0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report lost forecast targets
+        env:
+          LOST: ${{ needs.forecast.outputs.lost }}
+        run: |
+          echo "::error title=Forecast lost::$LOST target(s) passed their cutoff without an issued forecast. See the forecast job's warnings."
+          exit 1

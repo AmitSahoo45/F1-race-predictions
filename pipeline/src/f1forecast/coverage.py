@@ -121,10 +121,19 @@ def build_coverage_report(
         for session_id in sorted(present)
         if (drivers := _missing_team_drivers(root, latest[session_id]))
     }
+    # A mirror practice roster lists lap drivers only, so a short grid cannot appear in
+    # missing_lap_drivers; its own roster record says how many entries are unknown.
+    partial_rosters = {
+        session_id: roster
+        for session_id in sorted(present)
+        if (roster := latest[session_id].get("coverage", {}).get("practice_roster"))
+        and roster.get("full_grid") is False
+    }
     fully_covered = {
         session_id
         for session_id in finalized
         if session_id not in missing_teams
+        and session_id not in partial_rosters
         and (
             latest[session_id].get("coverage", {}).get("complete", False)
             or (
@@ -175,7 +184,8 @@ def build_coverage_report(
         "missing_team_drivers_by_session": missing_teams,
         "coverage_policy": (
             "Fully covered means finalized with team identities, required classifications and requested "
-            "representative telemetry; explicitly omitted Q/R telemetry is not a source gap."
+            "representative telemetry; explicitly omitted Q/R telemetry is not a source gap. A "
+            "lap-drivers-only practice roster short of the full grid is not fully covered."
         ),
         "missing_session_ids": missing,
         "incomplete_session_ids": incomplete,
@@ -218,6 +228,16 @@ def build_coverage_report(
         ),
         "missing_lap_driver_sessions": sum(len(c.get("missing_lap_drivers", [])) for c in coverages),
         "sessions_with_missing_laps": sum(bool(c.get("missing_lap_drivers")) for c in coverages),
+        "partial_practice_roster_sessions": len(partial_rosters),
+        "partial_practice_roster_missing_entries": sum(
+            int(roster.get("missing_entries") or 0) for roster in partial_rosters.values()
+        ),
+        "partial_practice_rosters_by_session": {
+            session_id: {
+                key: roster.get(key) for key in ("drivers", "expected_grid", "missing_entries")
+            }
+            for session_id, roster in partial_rosters.items()
+        },
         "unmatched_identity_driver_sessions": sum(
             len(c.get("unmatched_identity_drivers", [])) for c in coverages
         ),

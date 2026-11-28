@@ -18,11 +18,68 @@ import httpx
 import pandas as pd
 from fastf1 import _api as fastf1_api
 from fastf1.core import Session, Telemetry
-from fastf1.exceptions import RateLimitExceededError
+from fastf1.exceptions import DataNotLoadedError, NoLapDataError, RateLimitExceededError
+from requests.adapters import HTTPAdapter
+
+# FastF1 logs a failed live-timing download and continues; the first data access
+# then raises one of these. None of them subclasses the project's handled errors.
+_FASTF1_NO_DATA_ERRORS = (DataNotLoadedError, NoLapDataError, fastf1_api.SessionNotAvailableError)
+F1_ARCHIVE_ACCESS_NOTE = (
+    "Likely cause: since October 2026 F1's live-timing archive returns HTTP 401 without an "
+    "F1 TV sign-in and FastF1's mirror returns 404. FastF1 3.8 does not authenticate archive "
+    "downloads; FastF1 3.9+ can, with an active F1 TV subscription (F1_USERNAME and F1_PASSWORD)."
+)
+
+
+def _cause(exc: BaseException) -> str:
+    """FastF1's own error, kept short enough for a workflow warning line."""
+    text = " ".join(str(exc).split())
+    return f"{type(exc).__name__}: {text[:160]}" if text else type(exc).__name__
+# FastF1 3.8 sends requests without a timeout. (connect, read) seconds per request.
+FASTF1_REQUEST_TIMEOUT_S = (10.0, 30.0)
+
+
+class _DefaultTimeoutAdapter(HTTPAdapter):
+    """Give every FastF1 request a deadline instead of waiting indefinitely."""
+
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        return super().send(
+            request,
+            stream=stream,
+            timeout=FASTF1_REQUEST_TIMEOUT_S if timeout is None else timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+        )
+
+
+def _configure_fastf1(cache_dir: Path) -> None:
+    """Enable FastF1's cache and bound its network behaviour.
+
+    On 28 November 2026 FastF1's fallback mirror (livetiming-mirror.fastf1.dev)
+    returned 404 for every path checked and then dropped or stalled connections,
+    which hung an import indefinitely. Its "fallback" now repeats the official
+    request, so a refused session fails in seconds. Cached sessions still load
+    offline.
+    """
+    fastf1.Cache.enable_cache(str(cache_dir))
+    fastf1_api.base_url_mirror = fastf1_api.base_url
+    for name in ("_requests_session", "_requests_session_cached"):
+        session = getattr(fastf1.Cache, name, None)
+        if session is not None and not isinstance(
+            session.get_adapter("https://"), _DefaultTimeoutAdapter
+        ):
+            adapter = _DefaultTimeoutAdapter()
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
 
 
 class SourceValidationError(ValueError):
     """Expected malformed source observations, eligible for an alternate provider."""
+
+
+class SourceUnavailableError(RuntimeError):
+    """The provider served no data for this session; fail closed for that session only."""
 
 
 @dataclass
@@ -45,6 +102,8 @@ class RawSession:
     source_labels: dict[str, str] = field(default_factory=dict)
     extraction_version: str | None = None
     telemetry_omission_reason: str | None = None
+    # Set only when a practice roster did not come from FastF1's DriverList.
+    practice_roster: dict[str, Any] = field(default_factory=dict)
 
 
 def session_is_complete(status: pd.DataFrame) -> bool:
@@ -233,7 +292,7 @@ class FastF1Provider:
         """Read only this practice session's F1 DriverList, including zero-lap entrants."""
         if session_type not in {"FP1", "FP2", "FP3"}:
             raise ValueError("driver-list roster source must be a practice session")
-        fastf1.Cache.enable_cache(str(self.cache_dir))
+        _configure_fastf1(self.cache_dir)
         for attempt in range(2):
             try:
                 if isinstance(event, int):
@@ -242,7 +301,13 @@ class FastF1Provider:
                     session = self._schedules[year].get_event_by_round(event).get_session(session_type)
                 else:
                     session = fastf1.get_session(year, event, session_type)
-                source = fastf1_api.driver_info(session.api_path)
+                try:
+                    source = fastf1_api.driver_info(session.api_path)
+                except _FASTF1_NO_DATA_ERRORS as exc:
+                    raise SourceUnavailableError(
+                        f"FastF1 DriverList unavailable for {year} {event} {session_type} "
+                        f"({_cause(exc)}). " + F1_ARCHIVE_ACCESS_NOTE
+                    ) from exc
                 break
             except RateLimitExceededError:
                 if attempt:
@@ -293,7 +358,7 @@ class FastF1Provider:
         self, year: int, event: int, session_type: str
     ) -> tuple[pd.Timestamp, dict[str, str | int]]:
         """Read the provider's explicit UTC date, never infer dates from lap timestamps."""
-        fastf1.Cache.enable_cache(str(self.cache_dir))
+        _configure_fastf1(self.cache_dir)
         if year not in self._schedules:
             self._schedules[year] = fastf1.get_event_schedule(year, backend="fastf1")
         metadata = self._schedules[year].get_event_by_round(event)
@@ -316,7 +381,16 @@ class FastF1Provider:
         }
 
     def fetch_session(self, year: int, event: str | int, session_type: str) -> RawSession:
-        fastf1.Cache.enable_cache(str(self.cache_dir))
+        try:
+            return self._fetch_loaded_session(year, event, session_type)
+        except _FASTF1_NO_DATA_ERRORS as exc:
+            raise SourceUnavailableError(
+                f"FastF1 could not load timing data for {year} {event} {session_type} "
+                f"({_cause(exc)}). " + F1_ARCHIVE_ACCESS_NOTE
+            ) from exc
+
+    def _fetch_loaded_session(self, year: int, event: str | int, session_type: str) -> RawSession:
+        _configure_fastf1(self.cache_dir)
         self._pace_fetch()
         session = self._load_session(year, event, session_type)
         event_meta = session.event

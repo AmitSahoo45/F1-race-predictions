@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
@@ -151,9 +152,37 @@ def retain_published_observations(
         )))
 
 
+class FastF1OncePerTick:
+    """Ask FastF1 for at most one refused session per tick.
+
+    After FastF1 reports a session unavailable, later sessions in the same tick fail
+    at once instead of repeating about 20 refused requests and up to 90 s of pacing
+    each. Complete cached snapshots never reach the provider, other provider errors
+    do not stop it, and every skipped session is retried on the next tick.
+    """
+
+    def __init__(self, provider: Any) -> None:
+        self.provider = provider
+        self.refused: str | None = None
+
+    def fetch_session(self, year: int, event: str | int, session_type: str) -> Any:
+        from .providers import SourceUnavailableError
+
+        if self.refused is not None:
+            raise SourceUnavailableError(
+                f"Skipped {year} {event} {session_type}: FastF1 refused {self.refused} "
+                "earlier in this tick."
+            )
+        try:
+            return self.provider.fetch_session(year, event, session_type)
+        except SourceUnavailableError:
+            self.refused = f"{year} {event} {session_type}"
+            raise
+
+
 def refresh_observations(
     site: SiteData, event: Event, root: Path, archive_dir: str | Path,
-    clock: datetime, report: dict, *, ingest: bool,
+    clock: datetime, report: dict, *, ingest: bool, fastf1_provider: Any = None,
 ) -> None:
     from .analysis_export import export_analysis
     from .ingestion import ingest_session
@@ -169,7 +198,7 @@ def refresh_observations(
             try:
                 snapshot = ingest_session(
                     event.season, event.round, session.kind, archive_dir,
-                    jolpica_provider=provider,
+                    fastf1_provider=fastf1_provider, jolpica_provider=provider,
                 )
                 key = (
                     "available_sessions"
@@ -433,11 +462,19 @@ def run_tick(
         "checked_at": clock.isoformat(), "issued": [], "unavailable": [], "errors": [],
         "available_sessions": [], "pending_sessions": [], "updated_analyses": [],
     }
+    fastf1_provider = None
+    if ingest:
+        from .ingestion import FastF1Provider
+
+        fastf1_provider = FastF1OncePerTick(FastF1Provider(Path(archive_dir) / "fastf1-cache"))
     for event in site.events:
         # Synthetic example events are not provider identities or real calendars.
         if not event.id.startswith(f"{event.season}-"):
             continue
-        refresh_observations(site, event, root, archive_dir, clock, report, ingest=ingest)
+        refresh_observations(
+            site, event, root, archive_dir, clock, report,
+            ingest=ingest, fastf1_provider=fastf1_provider,
+        )
         for target in event.targets:
             if target.forecast_id or target.state == "unavailable":
                 continue
@@ -501,6 +538,8 @@ def run_tick(
                 )
                 if (now or datetime.now(UTC)) > target.cutoff_at:
                     target.state = "unavailable"
+                    # Every target lost in this run is listed, whichever path decided it.
+                    report["unavailable"].append(f"{event.id}/{target.target}")
     site.generated_at = clock
     publish_site(site, root)
     return report

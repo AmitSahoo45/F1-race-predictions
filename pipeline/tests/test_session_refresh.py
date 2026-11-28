@@ -117,6 +117,43 @@ def test_delayed_session_does_not_block_other_sessions_and_is_retried(weekend, m
     assert report["errors"] == []
 
 
+def test_fastf1_archive_without_data_is_recorded_per_session_not_a_crash(weekend, monkeypatch):
+    """Regression: from October 2026 every FastF1 load returned no data and tick crashed."""
+    from fastf1.exceptions import DataNotLoadedError
+
+    _, site_dir, archive, registry = weekend
+    loads = []
+
+    class Session:
+        def __init__(self):
+            self.event = {"RoundNumber": 1, "Location": "Test Circuit"}
+            self.date = pd.Timestamp(Q_START - timedelta(hours=24))
+
+        def load(self, **_kwargs):
+            loads.append("load")  # FastF1 only logs the HTTP 401 and continues.
+
+        @property
+        def laps(self):
+            raise DataNotLoadedError("The data you are trying to access has not been loaded yet.")
+
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1.get_session", lambda *_args: Session())
+    monkeypatch.setattr("f1forecast.providers.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_races", lambda *_: [])
+    monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_drivers", lambda *_: [])
+    report = run_tick(site_dir, archive, registry, now=Q_START - timedelta(hours=6))
+    refresh = {error["session"]: error["reason"] for error in report["errors"] if error.get("session")}
+    assert set(refresh) == {"2026-01-FP1", "2026-01-SQ"}  # Both recorded; neither crashed tick.
+    assert "could not load timing data" in refresh["2026-01-FP1"]
+    assert "DataNotLoadedError" in refresh["2026-01-FP1"]  # FastF1's own cause is kept.
+    # After one refusal the tick stops asking FastF1; the next tick retries SQ.
+    assert "FastF1 refused 2026 1 FP1 earlier in this tick" in refresh["2026-01-SQ"]
+    assert len(loads) == 1
+    persisted = saved_site(site_dir)
+    assert persisted.forecasts == [] and persisted.analyses == []
+    assert [t.state for t in persisted.events[0].targets] == ["scheduled", "scheduled"]
+
+
 def test_partial_practice_is_not_published_and_retries_after_finalization(weekend, monkeypatch):
     site, site_dir, archive, registry = weekend
     clock = Q_START - timedelta(hours=22)
@@ -226,10 +263,34 @@ def test_cli_does_not_require_approved_model_to_refresh_observations(weekend, mo
         "f1forecast", "tick", "--site-data", str(site_dir),
         "--archive", str(archive), "--registry", str(registry),
     ])
-    cli.main()
+    assert cli.main() == 0
     report = json.loads(capsys.readouterr().out)
     assert report.get("status") != "idle"
     assert saved_site(site_dir).analyses[0].drivers[0].practice_pace_s == 92.0
+
+
+def test_cli_tick_exits_zero_with_recorded_session_errors(weekend, monkeypatch, capsys):
+    """The workflow publishes other changes when only per-session errors were recorded."""
+    site, site_dir, archive, registry = weekend
+    clock = Q_START - timedelta(hours=6)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz or UTC)
+
+    monkeypatch.setattr(cli, "datetime", Clock)
+    monkeypatch.setattr("f1forecast.operations.datetime", Clock)
+    fetched = install_provider(monkeypatch, site, failures={"FP1", "SQ"})
+    exit_code = cli.main([
+        "tick", "--site-data", str(site_dir), "--archive", str(archive),
+        "--registry", str(registry),
+    ])
+    report = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert {error["session"] for error in report["errors"]} == {"2026-01-FP1", "2026-01-SQ"}
+    assert all(isinstance(error["reason"], str) for error in report["errors"])
+    assert fetched == ["FP1", "SQ"]  # An ordinary delay does not stop later sessions.
 
 
 def test_retention_keeps_missing_driver_results_but_accepts_corrections(tmp_path):

@@ -178,6 +178,59 @@ def test_backfill_includes_sprint_sessions_using_direct_source(tmp_path, monkeyp
     assert ("SQ", True) in calls and ("S", True) in calls
 
 
+def test_rejected_mirror_roster_with_refused_fastf1_is_recorded_failed(tmp_path, monkeypatch):
+    from f1forecast.providers import SourceUnavailableError, SourceValidationError
+
+    class Rejecting:
+        def fetch_session(self, year, event, kind):
+            raise SourceValidationError("drivers.json code BAD does not match surname Verstappen")
+
+    class Refused:
+        def fetch_session(self, year, event, kind):
+            raise SourceUnavailableError(f"FastF1 could not load timing data for {year} {event} {kind}")
+
+    def ingest(year, event, kind, destination, *, fastf1_provider, **_kwargs):
+        return fastf1_provider.fetch_session(year, event, kind)
+
+    monkeypatch.setattr("f1forecast.bulk_backfill.ingest_session", ingest)
+    report = run_bulk_backfill(
+        tmp_path,
+        years=(2022,),
+        jolpica=_Calendar(),
+        bulk=Rejecting(),
+        direct=Refused(),
+        now=datetime(2026, 9, 26, tzinfo=UTC),
+        report_path=tmp_path / "progress.json",
+        session_types=("FP1",),
+    )
+    assert report["counts"]["failed"] == 1 and report["status"] == "completed_with_gaps"
+    entry = report["sessions"][0]
+    assert entry["outcome"] == "failed"
+    assert "SourceUnavailableError" in entry["error"] and "BAD" in entry["bulk_error"]
+    assert report["requested"] == {"years": [2022], "rounds": None, "session_types": ["FP1"]}
+
+
+def test_cli_rounds_flag_limits_each_requested_year(tmp_path, monkeypatch, capsys):
+    from f1forecast import bulk_backfill
+
+    captured = {}
+
+    def fake_run(archive, **kwargs):
+        captured.update(kwargs)
+        return {"counts": {"bulk": 0}}
+
+    monkeypatch.setattr(bulk_backfill, "run_bulk_backfill", fake_run)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["bulk_backfill", "--archive", str(tmp_path), "--years", "2026", "--rounds", "17", "21",
+         "--sessions", "FP1", "Q"],
+    )
+    bulk_backfill.main()
+    assert captured["rounds"] == {(2026, 17), (2026, 21)}
+    assert captured["session_types"] == ("FP1", "Q")
+    assert '"bulk": 0' in capsys.readouterr().out
+
+
 def test_past_stop_deadline_returns_checkpoint_without_provider_calls(tmp_path):
     class Never:
         def fetch_races(self, year):
