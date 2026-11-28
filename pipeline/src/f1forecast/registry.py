@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .contracts import Contract, Identifier, Metrics, Target, UTCDate
 from .publication import atomic_write, canonical_json
@@ -38,8 +38,16 @@ def validated_patterns(report: dict, kind: str) -> list[list[str]]:
 
 
 def covers_case(patterns: list[list[str]], flags: list[str]) -> bool:
-    """Complete inputs need no case evidence; missing ones need their exact validated pattern."""
-    return not flags or sorted(flags) in [sorted(p) for p in patterns]
+    """Complete inputs need no case evidence; missing ones need a validated covering pattern."""
+    if not flags:
+        return True
+    requested = set(flags)
+    if "missing-feature-schema" in requested:
+        return False
+    return any(
+        "missing-feature-schema" not in pattern and requested.issubset(pattern)
+        for pattern in patterns
+    )
 
 
 class ModelRecord(Contract):
@@ -50,15 +58,23 @@ class ModelRecord(Contract):
     approved_at: UTCDate
     training_cutoff: UTCDate
     metadata_path: str
-    model_path: str
+    model_path: str | None = None
     history_path: str
     report_path: str
     hashes: dict[str, str]
     temperature: float = Field(gt=0, allow_inf_nan=False)
+    chaos_temperature: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    chaos_weight: float = Field(default=0.0, ge=0, le=1, allow_inf_nan=False)
     baseline_name: str
     validation_events: int = Field(ge=1)
     evaluation: Metrics
     validated_missing_patterns: list[list[str]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _require_catboost_model_path(self) -> "ModelRecord":
+        if self.kind == "catboost" and not self.model_path:
+            raise ValueError("catboost model release requires model_path")
+        return self
 
 
 class ModelRegistry(Contract):
@@ -153,9 +169,16 @@ def approve_model(
         or digest != report.get("input_dataset_sha256")
     ):
         raise ValueError("training dataset does not match the evaluated dataset")
-    if (metadata.get("baseline_name"), metadata.get("baseline_temperature")) != (
+    if (
+        metadata.get("baseline_name"),
+        metadata.get("baseline_temperature"),
+        metadata.get("baseline_chaos_temperature"),
+        metadata.get("baseline_chaos_weight", 0.0),
+    ) != (
         report.get("baseline_name"),
         report.get("baseline_temperature"),
+        report.get("baseline_chaos_temperature"),
+        report.get("baseline_chaos_weight", 0.0),
     ):
         raise ValueError("baseline selection or calibration differs from evaluation")
     summary = report["periods"]["locked_2025"]["learned" if kind == "catboost" else "baseline"]
@@ -190,23 +213,53 @@ def approve_model(
 
     TypeAdapter(Identifier).validate_python(version)
     model_path = metadata_path.parent / f"{target}.cbm"
-    if hashlib.sha256(model_path.read_bytes()).hexdigest() != metadata["sha256"]:
+    if kind == "catboost":
+        if not model_path.is_file() or (
+            hashlib.sha256(model_path.read_bytes()).hexdigest() != metadata["sha256"]
+        ):
+            raise ValueError("model file differs from training metadata")
+    elif model_path.is_file() and (
+        hashlib.sha256(model_path.read_bytes()).hexdigest() != metadata.get("sha256")
+    ):
         raise ValueError("model file differs from training metadata")
+    report_bytes = report_path.read_bytes()
+    history_bytes = history_path.read_bytes()
+    report_sha = hashlib.sha256(report_bytes).hexdigest()
+    history_sha = hashlib.sha256(history_bytes).hexdigest()
+    shared_dir = root / "approved" / "_shared"
+    shared_specs = (
+        ("report_path", f"evaluation-{target}-{report_sha[:12]}.json", report_bytes, report_sha),
+        ("history_path", f"history-{history_sha[:12]}.parquet", history_bytes, history_sha),
+    )
+    resolved_root = root.resolve()
+    resolved_shared = shared_dir.resolve()
+    for _, filename, _, expected_sha in shared_specs:
+        candidate = (shared_dir / filename).resolve()
+        if not candidate.is_relative_to(resolved_shared):
+            raise ValueError("shared artifact path escapes registry directory")
+        if candidate.exists() and hashlib.sha256(candidate.read_bytes()).hexdigest() != expected_sha:
+            raise ValueError(f"shared artifact hash mismatch for {filename}")
     release = root / "approved" / version
     release.mkdir(parents=True, exist_ok=False)
-    paths = {}
-    hashes = {}
-    for key, source, name in [
-        ("model_path", model_path, "model.cbm"),
-        ("metadata_path", metadata_path, "metadata.json"),
-        ("report_path", report_path, "evaluation.json"),
-        ("history_path", history_path, "history.parquet"),
-    ]:
+    paths: dict[str, str | None] = {"model_path": None}
+    hashes: dict[str, str] = {}
+    release_files: list[tuple[str, Path, str]] = [("metadata_path", metadata_path, "metadata.json")]
+    if kind == "catboost":
+        release_files.insert(0, ("model_path", model_path, "model.cbm"))
+    for key, source, name in release_files:
         destination = release / name
         shutil.copyfile(source, destination)
-        relative = destination.relative_to(root).as_posix()
+        relative = destination.resolve().relative_to(resolved_root).as_posix()
         paths[key] = relative
         hashes[relative] = hashlib.sha256(destination.read_bytes()).hexdigest()
+    shared_dir.mkdir(parents=True, exist_ok=True)
+    for key, filename, content, expected_sha in shared_specs:
+        destination = (shared_dir / filename).resolve()
+        if not destination.exists():
+            atomic_write(destination, content)
+        relative = destination.relative_to(resolved_root).as_posix()
+        paths[key] = relative
+        hashes[relative] = expected_sha
     record = ModelRecord(
         version=version,
         target=target,
@@ -217,9 +270,18 @@ def approve_model(
         temperature=metadata["temperature"]
         if kind == "catboost"
         else metadata.get("baseline_temperature", 1.0),
+        chaos_temperature=metadata.get("chaos_temperature")
+        if kind == "catboost"
+        else metadata.get("baseline_chaos_temperature"),
+        chaos_weight=metadata.get("chaos_weight", 0.0)
+        if kind == "catboost"
+        else metadata.get("baseline_chaos_weight", 0.0),
         baseline_name=metadata.get("baseline_name", "blend"),
         hashes=hashes,
-        **paths,
+        metadata_path=str(paths["metadata_path"]),
+        model_path=paths["model_path"],
+        history_path=str(paths["history_path"]),
+        report_path=str(paths["report_path"]),
         validation_events=summary["evaluated_events"],
         evaluation=metric_contract(summary),
         validated_missing_patterns=validated_patterns(report, kind),

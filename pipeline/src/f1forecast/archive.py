@@ -8,7 +8,10 @@ import shutil
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 
 def _connect(archive_dir: Path | str) -> duckdb.DuckDBPyConnection:
@@ -107,46 +110,122 @@ def write_snapshot(
             shutil.rmtree(staging)
 
 
+def _read_summary_files(entries: list[tuple[Path, str, bool]]) -> pd.DataFrame:
+    """Read latest summary Parquet files via DuckDB while preserving pandas dtypes."""
+    if not entries:
+        return pd.DataFrame()
+    if len(entries) == 1:
+        summary_path, snapshot_id, session_complete = entries[0]
+        return pd.read_parquet(summary_path).assign(
+            source_snapshot_id=snapshot_id,
+            session_complete=session_complete,
+        )
+    paths = [summary_path.resolve().as_posix() for summary_path, _, _ in entries]
+    metadata = pd.DataFrame(
+        [
+            (path, order, snapshot_id, session_complete)
+            for order, (path, (_, snapshot_id, session_complete)) in enumerate(
+                zip(paths, entries, strict=True)
+            )
+        ],
+        columns=pd.Index(["_file", "_order", "source_snapshot_id", "session_complete"]),
+    )
+    with duckdb.connect(":memory:") as conn:
+        conn.execute("SET TimeZone = 'UTC'")
+        conn.register("_snap_meta", metadata)
+        result = (
+            conn.execute(
+                """SELECT p.* EXCLUDE (__archive_file__, file_row_number),
+                          m.source_snapshot_id,
+                          m.session_complete
+                   FROM read_parquet(
+                       ?, union_by_name=true, filename='__archive_file__', file_row_number=true
+                   ) AS p
+                   JOIN _snap_meta AS m ON p.__archive_file__ = m._file
+                   ORDER BY m._order, p.file_row_number""",
+                [paths],
+            )
+            .to_arrow_table()
+            .to_pandas()
+        )
+    for col in result.columns:
+        dtype = result[col].dtype
+        if isinstance(dtype, pd.DatetimeTZDtype):
+            if dtype.unit != "ns":
+                result[col] = result[col].dt.as_unit("ns")
+        elif isinstance(dtype, np.dtype) and dtype.kind == "M" and dtype != np.dtype("datetime64[ns]"):
+            result[col] = result[col].dt.as_unit("ns")
+    result["session_complete"] = result["session_complete"].astype(bool)
+    # DuckDB infers INTEGER for Parquet columns backed solely by Arrow null type
+    # (pandas all-None object columns); restore object dtype when all sources store null.
+    null_candidates = [
+        col
+        for col in result.columns
+        if col not in {"source_snapshot_id", "session_complete"}
+        and bool(result[col].isna().all())
+        and result[col].dtype in (np.dtype("float64"), np.dtype("int32"))
+    ]
+    if null_candidates:
+        schemas = [pq.read_schema(summary_path) for summary_path, _, _ in entries]
+        for col in null_candidates:
+            field_types = [schema.field(col).type for schema in schemas if col in schema.names]
+            if field_types and all(pa.types.is_null(field_type) for field_type in field_types):
+                result[col] = pd.Series([None] * len(result), index=result.index, dtype="object")
+    return result
+
+
 def load_summaries(archive_dir: Path | str, *, use_catalog: bool = True) -> pd.DataFrame:
     """Load the latest immutable snapshot per session, with timestamps intact."""
     root = Path(archive_dir)
+    entries: list[tuple[Path, str, bool]] = []
     if use_catalog:
         if not (root / "catalog.duckdb").exists():
             return pd.DataFrame()
         with _connect(root) as conn:
-            rows = conn.execute("""SELECT relative_path FROM (
-                SELECT relative_path, ROW_NUMBER() OVER
-                  (PARTITION BY session_id ORDER BY retrieved_at DESC) AS rn
-                FROM snapshots) WHERE rn = 1""").fetchall()
+            rows = conn.execute(
+                """SELECT snapshot_id, relative_path, coverage_json FROM (
+                    SELECT session_id, snapshot_id, relative_path, coverage_json,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY session_id ORDER BY retrieved_at DESC, snapshot_id DESC
+                           ) AS rn
+                    FROM snapshots
+                ) WHERE rn = 1 ORDER BY session_id"""
+            ).fetchall()
+        for snapshot_id, relative_path, coverage_json in rows:
+            coverage = json.loads(coverage_json) if coverage_json else {}
+            rel = Path(str(relative_path).replace("\\", "/"))
+            entries.append(
+                (
+                    root / rel / "summary.parquet",
+                    str(snapshot_id),
+                    bool(coverage.get("session_complete", False)),
+                )
+            )
     else:
-        latest = {}
+        latest: dict[str, tuple[pd.Timestamp, Path, str, bool]] = {}
         for file in (root / "snapshots").glob("*/manifest.json"):
             if file.parent.name.startswith("."):
                 continue
             manifest = json.loads(file.read_text(encoding="utf-8"))
             if manifest.get("snapshot_id") != file.parent.name:
                 continue
-            key = manifest["session_id"]
+            key = str(manifest["session_id"])
             stamp = pd.Timestamp(manifest["retrieved_at"])
-            if key not in latest or (stamp, file.parent.name) > (
-                latest[key][0],
-                latest[key][1].name,
-            ):
-                latest[key] = (stamp, file.parent)
-        rows = [(str(latest[key][1].relative_to(root)),) for key in sorted(latest)]
-    if not rows:
-        return pd.DataFrame()
-    frames = []
-    for row in rows:
-        path = root / row[0]
-        manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
-        frames.append(
-            pd.read_parquet(path / "summary.parquet").assign(
-                source_snapshot_id=manifest["snapshot_id"],
-                session_complete=bool(manifest.get("coverage", {}).get("session_complete", False)),
-            )
-        )
-    return pd.concat(frames, ignore_index=True)
+            if not isinstance(stamp, pd.Timestamp):
+                continue
+            previous = latest.get(key)
+            if previous is None or (stamp, file.parent.name) > (previous[0], previous[1].name):
+                latest[key] = (
+                    stamp,
+                    file.parent,
+                    str(manifest["snapshot_id"]),
+                    bool(manifest.get("coverage", {}).get("session_complete", False)),
+                )
+        entries = [
+            (latest[key][1] / "summary.parquet", latest[key][2], latest[key][3])
+            for key in sorted(latest)
+        ]
+    return _read_summary_files(entries)
 
 
 def load_event_snapshots(
@@ -204,7 +283,14 @@ def load_event_snapshots(
         return [_read_snapshot(path) for path in finalized.values()]
     with _connect(root) as conn:
         rows = conn.execute(
-            "SELECT DISTINCT session_id FROM snapshots WHERE session_id LIKE ? ORDER BY session_id",
+            """SELECT relative_path FROM (
+                SELECT session_id, relative_path,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY session_id ORDER BY retrieved_at DESC, snapshot_id DESC
+                       ) AS rn
+                FROM snapshots
+                WHERE session_id LIKE ?
+            ) WHERE rn = 1 ORDER BY session_id""",
             [f"{event_id}-%"],
         ).fetchall()
-    return [snapshot for row in rows if (snapshot := latest_snapshot(root, row[0])) is not None]
+    return [_read_snapshot(root / row[0]) for row in rows]

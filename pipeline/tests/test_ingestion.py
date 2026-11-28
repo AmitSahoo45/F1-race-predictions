@@ -895,3 +895,275 @@ def test_in_progress_race_snapshot_is_marked_incomplete_and_refetched(tmp_path):
     assert first.manifest["coverage"]["session_complete"] is False
     assert second.manifest["coverage"]["session_complete"] is True
     assert provider.calls == 2
+
+
+def test_fastf1_maps_2023_sprint_qualifying_to_sprint_shootout(tmp_path, monkeypatch):
+    requested = []
+
+    class Session:
+        def load(self, **_kwargs):
+            return None
+
+    def get_session(year, event, kind):
+        requested.append((year, event, kind))
+        return Session()
+
+    monkeypatch.setattr("fastf1.get_session", get_session)
+    provider = FastF1Provider(tmp_path)
+    provider._load_session(2023, 4, "SQ")
+    provider._load_session(2024, 5, "SQ")
+    assert requested == [(2023, 4, "SS"), (2024, 5, "SQ")]
+
+    schedule_kinds = []
+
+    class Event:
+        def get_session_date(self, kind, *, utc):
+            assert utc is True
+            schedule_kinds.append(kind)
+            return pd.Timestamp("2023-04-29T08:30:00Z")
+
+        def to_dict(self):
+            return {"RoundNumber": 4}
+
+    class Schedule:
+        def get_event_by_round(self, _round):
+            return Event()
+
+    monkeypatch.setattr("fastf1.get_event_schedule", lambda *_args, **_kwargs: Schedule())
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    provider.fetch_schedule(2023, 4, "SQ")
+    assert schedule_kinds == ["SS"]
+
+
+def test_fastf1_session_end_pairs_each_lap_start_with_its_own_duration(tmp_path, monkeypatch):
+    class Laps(pd.DataFrame):
+        @property
+        def _constructor(self):
+            return Laps
+
+        def pick_drivers(self, _driver):
+            return self
+
+        def pick_accurate(self):
+            return self
+
+        def pick_fastest(self):
+            return None
+
+    laps = Laps(
+        [
+            {
+                "Driver": "NOR",
+                "LapStartDate": pd.Timestamp("2025-03-14T09:10:00Z"),
+                "LapTime": np.timedelta64(45, "m"),  # Mid-session red flag
+            },
+            {
+                "Driver": "NOR",
+                "LapStartDate": pd.Timestamp("2025-03-14T09:58:00Z"),
+                "LapTime": np.timedelta64(90, "s"),
+            },
+            {
+                "Driver": "PIA",
+                "LapStartDate": pd.Timestamp("2025-03-14T09:59:10Z"),
+                "LapTime": pd.NaT,
+            },
+        ]
+    )
+
+    class Session:
+        def __init__(self):
+            self.event = {"RoundNumber": 1, "Location": "Melbourne"}
+            self.date = pd.Timestamp("2025-03-14T09:00:00Z")
+            self.results = pd.DataFrame(
+                [{"Abbreviation": "NOR", "DriverNumber": "4", "TeamName": "McLaren"}]
+            )
+            self.weather_data = pd.DataFrame([{"AirTemp": 22.0, "TrackTemp": 34.0}])
+            self.session_status = pd.DataFrame({"Status": ["Started", "Finalised"]})
+            self.laps = laps
+
+        def load(self, **_kwargs):
+            return None
+
+    monkeypatch.setattr("fastf1.Cache.enable_cache", lambda *_args: None)
+    monkeypatch.setattr("fastf1.get_session", lambda *_args: Session())
+    provider = FastF1Provider(tmp_path, sleep=lambda _s: None)
+    raw = provider.fetch_session(2025, 1, "Q")
+    # Must be 09:58:00 + 90s = 09:59:30Z, NOT 09:59:10 + 45m = 10:44:10Z.
+    assert raw.session_end == pd.Timestamp("2025-03-14T09:59:30Z")
+
+
+def test_load_event_snapshots_selects_latest_version_per_session(tmp_path):
+    from f1forecast.archive import load_event_snapshots
+
+    raw_fp1_old = raw_session()
+    s1, t1, c1 = normalize_session(raw_fp1_old, NOW)
+    m1 = write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-FP1",
+            "retrieved_at": NOW.isoformat(),
+            "source": "FastF1",
+            "coverage": c1,
+        },
+        s1,
+        t1,
+    )
+    raw_fp1_new = raw_session()
+    raw_fp1_new.laps.loc[0, "LapTime"] = np.timedelta64(88, "s")
+    s2, t2, c2 = normalize_session(raw_fp1_new, NOW + timedelta(hours=1))
+    m2 = write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-FP1",
+            "retrieved_at": (NOW + timedelta(hours=1)).isoformat(),
+            "source": "FastF1",
+            "coverage": c2,
+        },
+        s2,
+        t2,
+    )
+    raw_fp2 = raw_session()
+    raw_fp2.session_type = "FP2"
+    s3, t3, c3 = normalize_session(raw_fp2, NOW)
+    m3 = write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-FP2",
+            "retrieved_at": NOW.isoformat(),
+            "source": "FastF1",
+            "coverage": c3,
+        },
+        s3,
+        t3,
+    )
+    raw_other = raw_session()
+    raw_other.event_id = "2025-02"
+    s4, t4, c4 = normalize_session(raw_other, NOW)
+    write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-02",
+            "session_id": "2025-02-FP1",
+            "retrieved_at": NOW.isoformat(),
+            "source": "FastF1",
+            "coverage": c4,
+        },
+        s4,
+        t4,
+    )
+
+    loaded = load_event_snapshots(tmp_path, "2025-01", use_catalog=True)
+    assert [manifest["snapshot_id"] for manifest, _, _ in loaded] == [
+        m2["snapshot_id"],
+        m3["snapshot_id"],
+    ]
+    assert m1["snapshot_id"] != m2["snapshot_id"]
+
+
+def test_load_summaries_handles_mixed_v1_v2_schemas_and_preserves_dtypes(tmp_path):
+    raw_v1 = raw_session()
+    raw_v1.completed = False
+    raw_v1.results["Status"] = None
+    s1_old, t1_old, c1_old = normalize_session(raw_v1, NOW)
+    s1_old = s1_old.drop(columns=["best_pace_s", "qualifying_phase", "qualifying_best_gap_s"], errors="ignore")
+    write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-FP1",
+            "retrieved_at": NOW.isoformat(),
+            "source": "FastF1",
+            "coverage": c1_old,
+        },
+        s1_old,
+        t1_old,
+    )
+    # Newer v1 snapshot for FP1 (still lacks v2 columns, all-None status)
+    s1_new = s1_old.assign(pace_s=89.5)
+    m1_new = write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-FP1",
+            "retrieved_at": (NOW + timedelta(minutes=30)).isoformat(),
+            "source": "FastF1",
+            "coverage": c1_old,
+        },
+        s1_new,
+        t1_old,
+    )
+    # v2 Q snapshot with qualifying_phase and qualifying_best_gap_s
+    raw_q = raw_session()
+    raw_q.session_type = "Q"
+    raw_q.results["Q1"] = np.timedelta64(89, "s")
+    raw_q.results["Q2"] = np.timedelta64(88, "s")
+    raw_q.results["Q3"] = np.timedelta64(87, "s")
+    s2, t2, c2 = normalize_session(raw_q, NOW + timedelta(hours=1))
+    m2 = write_snapshot(
+        tmp_path,
+        {
+            "event_id": "2025-01",
+            "session_id": "2025-01-Q",
+            "retrieved_at": (NOW + timedelta(hours=1)).isoformat(),
+            "source": "FastF1",
+            "coverage": c2,
+        },
+        s2,
+        t2,
+    )
+
+    from_catalog = load_summaries(tmp_path, use_catalog=True)
+    from_files = load_summaries(tmp_path, use_catalog=False)
+    pd.testing.assert_frame_equal(from_catalog, from_files)
+    assert from_catalog["source_snapshot_id"].tolist() == [m1_new["snapshot_id"], m2["snapshot_id"]]
+    assert from_catalog["session_complete"].tolist() == [False, True]
+    assert from_catalog["session_complete"].dtype == np.dtype("bool")
+    for ts_col in ("session_start", "session_end", "observed_at", "available_at"):
+        assert str(from_catalog[ts_col].dtype) == "datetime64[ns, UTC]"
+    by_session = from_catalog.set_index("session_id")
+    assert by_session.loc["2025-01-FP1", "pace_s"] == 89.5
+    assert pd.isna(by_session.loc["2025-01-FP1", "best_pace_s"])
+    assert pd.isna(by_session.loc["2025-01-FP1", "qualifying_phase"])
+    assert by_session.loc["2025-01-Q", "best_pace_s"] == 90.0
+    assert by_session.loc["2025-01-Q", "qualifying_phase"] == 3.0
+    assert by_session.loc["2025-01-Q", "qualifying_best_gap_s"] == 0.0
+
+    # Archive where every snapshot has an all-None object column preserves object dtype
+    all_null_root = tmp_path / "all_null"
+    for suffix, session_id in [("a", "2025-01-FP1"), ("b", "2025-01-FP2")]:
+        raw_fp = raw_session()
+        raw_fp.session_type = session_id.rsplit("-", 1)[-1]
+        raw_fp.results["Status"] = None
+        summary_fp, tables_fp, cov_fp = normalize_session(raw_fp, NOW)
+        write_snapshot(
+            all_null_root,
+            {
+                "event_id": "2025-01",
+                "session_id": session_id,
+                "retrieved_at": NOW.isoformat(),
+                "source": f"FastF1-{suffix}",
+                "coverage": cov_fp,
+            },
+            summary_fp,
+            tables_fp,
+        )
+    null_loaded = load_summaries(all_null_root, use_catalog=True)
+    assert null_loaded["status"].dtype == np.dtype("object")
+    assert null_loaded["status"].isna().all()
+
+
+def test_load_summaries_handles_empty_and_missing_catalogs(tmp_path):
+    from f1forecast.archive import _connect
+
+    missing = tmp_path / "does-not-exist"
+    assert load_summaries(missing, use_catalog=True).empty
+    assert load_summaries(missing, use_catalog=False).empty
+
+    empty = tmp_path / "empty-catalog"
+    with _connect(empty):
+        pass
+    assert load_summaries(empty, use_catalog=True).empty
+    assert load_summaries(empty, use_catalog=False).empty

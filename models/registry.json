@@ -4,6 +4,8 @@
       "approved": true,
       "approved_at": "2026-10-06T17:08:24.948510Z",
       "baseline_name": "blended",
+      "chaos_temperature": null,
+      "chaos_weight": 0.0,
       "evaluation": {
         "podium_brier": 0.08758148457812501,
         "position_mae": 3.373911875,
@@ -120,6 +122,8 @@
       "approved": true,
       "approved_at": "2026-10-06T17:08:38.668313Z",
       "baseline_name": "blended",
+      "chaos_temperature": null,
+      "chaos_weight": 0.0,
       "evaluation": {
         "podium_brier": 0.10018059102272728,
         "position_mae": 3.697392045454546,
@@ -205,6 +209,8 @@
       "approved": true,
       "approved_at": "2026-10-06T17:08:42.073014Z",
       "baseline_name": "blended",
+      "chaos_temperature": null,
+      "chaos_weight": 0.0,
       "evaluation": {
         "podium_brier": 0.09036069363636362,
         "position_mae": 3.463230681818182,
@@ -247,6 +253,366 @@
       ],
       "validation_events": 22,
       "version": "qualifying-f72d54e183a6"
+    },
+    {
+      "approved": true,
+      "approved_at": "2026-11-28T10:08:48.420035Z",
+      "baseline_name": "blended_best",
+      "chaos_temperature": 0.37927679379467377,
+      "chaos_weight": 0.45288656153133533,
+      "evaluation": {
+        "podium_brier": 0.08351314940909091,
+        "position_mae": 3.180382272727273,
+        "probability_loss": 0.8562933578347258,
+        "top10_brier": 0.14191413645454548,
+        "win_brier": 0.04209742872727273
+      },
+      "hashes": {
+        "approved/_shared/evaluation-qualifying-60d004bcce1b.json": "60d004bcce1be255687ec906a4b0a8ba402c123164ec9c2d1196c90209a81451",
+        "approved/_shared/history-75ff967f7a51.parquet": "75ff967f7a51465f2d24f3620d127d6a9e98278d1fdfc73f1c45740bd4001711",
+        "approved/qualifying-5845463396b5-baseline/metadata.json": "991bdc60b6a6dc2edfd86aa817a9213a92da143ceaf901fc76fd7bb436aa40a0"
+      },
+      "history_path": "approved/_shared/history-75ff967f7a51.parquet",
+      "kind": "baseline",
+      "metadata_path": "approved/qualifying-5845463396b5-baseline/metadata.json",
+      "model_path": null,
+      "report_path": "approved/_shared/evaluation-qualifying-60d004bcce1b.json",
+      "target": "qualifying",
+      "temperature": 0.18111489425231853,
+      "training_cutoff": "2026-10-05T18:00:00Z",
+      "validated_missing_patterns": [
+        [
+          "missing-long-run-pace"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace",
+          "missing-stint-consistency",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace",
+          "missing-team-form",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-season-form",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-stint-consistency"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-stint-consistency",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "no-circuit-history"
+        ],
+        [
+          "missing-practice-pace"
+        ],
+        [
+          "missing-practice-pace",
+          "missing-team-form",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "missing-practice-pace",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-practice-pace",
+          "no-circuit-history"
+        ],
+        [
+          "missing-season-form",
+          "no-circuit-history"
+        ],
+        [
+          "missing-team-form",
+          "season-opener"
+        ],
+        [
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "no-circuit-history"
+        ]
+      ],
+      "validation_events": 22,
+      "version": "qualifying-5845463396b5-baseline"
+    },
+    {
+      "approved": true,
+      "approved_at": "2026-11-28T10:08:56.394234Z",
+      "baseline_name": "blended_best",
+      "chaos_temperature": 2.0205026825624914,
+      "chaos_weight": 0.4162842491329371,
+      "evaluation": {
+        "podium_brier": 0.07860201247727273,
+        "position_mae": 3.094248181818182,
+        "probability_loss": 0.8430916192398741,
+        "top10_brier": 0.14079103988636366,
+        "win_brier": 0.04201910654545455
+      },
+      "hashes": {
+        "approved/_shared/evaluation-qualifying-60d004bcce1b.json": "60d004bcce1be255687ec906a4b0a8ba402c123164ec9c2d1196c90209a81451",
+        "approved/_shared/history-75ff967f7a51.parquet": "75ff967f7a51465f2d24f3620d127d6a9e98278d1fdfc73f1c45740bd4001711",
+        "approved/qualifying-5845463396b5/metadata.json": "991bdc60b6a6dc2edfd86aa817a9213a92da143ceaf901fc76fd7bb436aa40a0",
+        "approved/qualifying-5845463396b5/model.cbm": "5845463396b5668d9ebad0213b701fb59578f671c90ac86241643008e61819ab"
+      },
+      "history_path": "approved/_shared/history-75ff967f7a51.parquet",
+      "kind": "catboost",
+      "metadata_path": "approved/qualifying-5845463396b5/metadata.json",
+      "model_path": "approved/qualifying-5845463396b5/model.cbm",
+      "report_path": "approved/_shared/evaluation-qualifying-60d004bcce1b.json",
+      "target": "qualifying",
+      "temperature": 0.7787184002260047,
+      "training_cutoff": "2026-10-05T18:00:00Z",
+      "validated_missing_patterns": [
+        [
+          "missing-long-run-pace",
+          "no-circuit-history"
+        ],
+        [
+          "no-circuit-history"
+        ]
+      ],
+      "validation_events": 22,
+      "version": "qualifying-5845463396b5"
+    },
+    {
+      "approved": true,
+      "approved_at": "2026-11-28T10:08:59.988482Z",
+      "baseline_name": "blended",
+      "chaos_temperature": 0.590810982248318,
+      "chaos_weight": 0.6230461709534236,
+      "evaluation": {
+        "podium_brier": 0.08062950009375,
+        "position_mae": 3.3572584375,
+        "probability_loss": 0.8894580606634692,
+        "top10_brier": 0.155736928296875,
+        "win_brier": 0.039053546609375
+      },
+      "hashes": {
+        "approved/_shared/evaluation-race-8d85ff33aa38.json": "8d85ff33aa38d237397132c7c603893739261e88bc89e20cf259b6889703603a",
+        "approved/_shared/history-75ff967f7a51.parquet": "75ff967f7a51465f2d24f3620d127d6a9e98278d1fdfc73f1c45740bd4001711",
+        "approved/race-8556e0066233-baseline/metadata.json": "73b4408b2f5b1c2ba79173ddc9b5134616ee5600696e51d96ce0f8e095614ec3"
+      },
+      "history_path": "approved/_shared/history-75ff967f7a51.parquet",
+      "kind": "baseline",
+      "metadata_path": "approved/race-8556e0066233-baseline/metadata.json",
+      "model_path": null,
+      "report_path": "approved/_shared/evaluation-race-8d85ff33aa38.json",
+      "target": "race",
+      "temperature": 0.1511889801402568,
+      "training_cutoff": "2026-10-05T18:00:00Z",
+      "validated_missing_patterns": [
+        [
+          "missing-circuit-history",
+          "missing-long-run-pace",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-practice-pace",
+          "missing-stint-consistency",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "missing-stint-consistency",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "missing-team-form",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-season-form",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-stint-consistency"
+        ],
+        [
+          "missing-long-run-pace",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "no-circuit-history"
+        ],
+        [
+          "missing-qualifying-gap",
+          "missing-season-form",
+          "no-circuit-history"
+        ],
+        [
+          "missing-qualifying-gap",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "missing-qualifying-gap",
+          "no-circuit-history"
+        ],
+        [
+          "missing-season-form",
+          "no-circuit-history"
+        ],
+        [
+          "missing-team-form",
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "missing-team-form",
+          "season-opener"
+        ],
+        [
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history"
+        ],
+        [
+          "new-driver",
+          "new-race-history",
+          "no-circuit-history",
+          "season-opener"
+        ],
+        [
+          "no-circuit-history"
+        ]
+      ],
+      "validation_events": 16,
+      "version": "race-8556e0066233-baseline"
+    },
+    {
+      "approved": true,
+      "approved_at": "2026-11-28T10:09:08.619270Z",
+      "baseline_name": "blended",
+      "chaos_temperature": 2.1818060736457285,
+      "chaos_weight": 0.5775690686929902,
+      "evaluation": {
+        "podium_brier": 0.07300339168749999,
+        "position_mae": 3.1395021874999998,
+        "probability_loss": 0.8548015606586197,
+        "top10_brier": 0.1452593319375,
+        "win_brier": 0.03767197659375
+      },
+      "hashes": {
+        "approved/_shared/evaluation-race-8d85ff33aa38.json": "8d85ff33aa38d237397132c7c603893739261e88bc89e20cf259b6889703603a",
+        "approved/_shared/history-75ff967f7a51.parquet": "75ff967f7a51465f2d24f3620d127d6a9e98278d1fdfc73f1c45740bd4001711",
+        "approved/race-8556e0066233/metadata.json": "73b4408b2f5b1c2ba79173ddc9b5134616ee5600696e51d96ce0f8e095614ec3",
+        "approved/race-8556e0066233/model.cbm": "8556e0066233acdf8ad7a3f76f6af84b50229696c0f289977dc12156c0b36ca7"
+      },
+      "history_path": "approved/_shared/history-75ff967f7a51.parquet",
+      "kind": "catboost",
+      "metadata_path": "approved/race-8556e0066233/metadata.json",
+      "model_path": "approved/race-8556e0066233/model.cbm",
+      "report_path": "approved/_shared/evaluation-race-8d85ff33aa38.json",
+      "target": "race",
+      "temperature": 0.5441827064476852,
+      "training_cutoff": "2026-10-05T18:00:00Z",
+      "validated_missing_patterns": [
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "missing-stint-consistency",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "missing-qualifying-gap",
+          "no-circuit-history"
+        ],
+        [
+          "missing-long-run-pace",
+          "no-circuit-history"
+        ],
+        [
+          "no-circuit-history"
+        ]
+      ],
+      "validation_events": 16,
+      "version": "race-8556e0066233"
     }
   ],
   "schema_version": "1.0"

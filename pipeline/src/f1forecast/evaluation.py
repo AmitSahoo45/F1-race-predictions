@@ -35,7 +35,7 @@ def evaluate_event(
     """Score complete orders; explicitly exclude DNS/DSQ/unclassified rows."""
     statuses = statuses or {}
     positions = [actual_positions.get(driver) for driver in samples.driver_ids]
-    invalid_status = ("DNS", "DID NOT START", "DNQ", "DID NOT QUALIFY", "DSQ", "DISQUAL")
+    invalid_status = ("DNS", "DID NOT START", "DNQ", "DID NOT QUALIFY", "DSQ", "DISQUAL", "WITHDREW")
     excluded = {
         driver: statuses.get(driver, "unclassified")
         for driver, position in zip(samples.driver_ids, positions, strict=True)
@@ -79,7 +79,13 @@ def evaluate_event(
     return EventEvaluation(
         full_order=True,
         excluded_drivers={},
-        normalized_nll=normalized_order_nll(samples.scores, true_positions, samples.temperature),
+        normalized_nll=normalized_order_nll(
+            samples.scores,
+            true_positions,
+            samples.temperature,
+            chaos_temperature=samples.chaos_temperature,
+            chaos_weight=samples.chaos_weight,
+        ),
         position_mae=float(np.mean(np.abs(samples.expected_positions - true_positions))),
         win_brier=brier(samples.win_probabilities, 1),
         podium_brier=brier(samples.podium_probabilities, min(3, n)),

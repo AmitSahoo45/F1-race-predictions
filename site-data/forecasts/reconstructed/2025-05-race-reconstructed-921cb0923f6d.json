@@ -1,0 +1,1101 @@
+{
+  "coverage": {
+    "available_sessions": [
+      "2025-05-FP1",
+      "2025-05-FP2",
+      "2025-05-FP3",
+      "2025-05-Q"
+    ],
+    "flags": [
+      "retrospective-archive",
+      "missing-long-run-pace",
+      "no-circuit-history"
+    ],
+    "missing_sessions": [],
+    "summary": "Historical reconstruction from eligible earlier sessions. Source archives were retrieved after the event; this was not issued before the session."
+  },
+  "cutoff_at": "2025-04-20T16:30:00Z",
+  "drivers": [
+    {
+      "driver_id": "piastri",
+      "expected_position": 4.84605,
+      "explanations": [
+        {
+          "contribution": 1.1544889092771584,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.29886600197911195,
+          "group": "season form"
+        },
+        {
+          "contribution": 0.2219188473823454,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 1,
+      "p90": 11,
+      "podium_probability": 0.48035,
+      "position_probabilities": [
+        0.18315,
+        0.1587,
+        0.1385,
+        0.11025,
+        0.0858,
+        0.0651,
+        0.0482,
+        0.0401,
+        0.03315,
+        0.03085,
+        0.0254,
+        0.0221,
+        0.01795,
+        0.0146,
+        0.0107,
+        0.0068,
+        0.00455,
+        0.00275,
+        0.00115,
+        0.0002
+      ],
+      "rank": 1,
+      "top10_probability": 0.8938,
+      "win_probability": 0.18315
+    },
+    {
+      "driver_id": "russell",
+      "expected_position": 5.152399999999999,
+      "explanations": [
+        {
+          "contribution": 1.0698033174390043,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.27479174792093186,
+          "group": "season form"
+        },
+        {
+          "contribution": 0.23902085767218248,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 1,
+      "p90": 11,
+      "podium_probability": 0.42735,
+      "position_probabilities": [
+        0.149,
+        0.148,
+        0.13035,
+        0.11855,
+        0.09855,
+        0.0754,
+        0.0549,
+        0.04285,
+        0.0352,
+        0.0318,
+        0.02705,
+        0.0233,
+        0.01985,
+        0.0143,
+        0.01245,
+        0.00795,
+        0.00545,
+        0.00335,
+        0.0012,
+        0.0005
+      ],
+      "rank": 2,
+      "top10_probability": 0.8846000000000002,
+      "win_probability": 0.149
+    },
+    {
+      "driver_id": "max_verstappen",
+      "expected_position": 5.51925,
+      "explanations": [
+        {
+          "contribution": 1.1399901499033298,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.2570352805692809,
+          "group": "recent race form"
+        },
+        {
+          "contribution": 0.15373812270230802,
+          "group": "season form"
+        }
+      ],
+      "p10": 1,
+      "p90": 11,
+      "podium_probability": 0.37285,
+      "position_probabilities": [
+        0.12245,
+        0.1249,
+        0.1255,
+        0.11995,
+        0.11015,
+        0.08645,
+        0.0619,
+        0.0479,
+        0.0393,
+        0.03355,
+        0.0288,
+        0.0253,
+        0.0205,
+        0.01755,
+        0.01325,
+        0.00915,
+        0.00665,
+        0.004,
+        0.00225,
+        0.0005
+      ],
+      "rank": 3,
+      "top10_probability": 0.87205,
+      "win_probability": 0.12245
+    },
+    {
+      "driver_id": "leclerc",
+      "expected_position": 5.641450000000001,
+      "explanations": [
+        {
+          "contribution": 0.8771496635674854,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.24116844735594145,
+          "group": "recent race form"
+        },
+        {
+          "contribution": 0.23464094106027644,
+          "group": "season form"
+        }
+      ],
+      "p10": 1,
+      "p90": 12,
+      "podium_probability": 0.358,
+      "position_probabilities": [
+        0.11765,
+        0.1168,
+        0.12355,
+        0.1175,
+        0.10925,
+        0.0946,
+        0.06505,
+        0.04905,
+        0.0385,
+        0.0342,
+        0.02865,
+        0.02585,
+        0.0231,
+        0.018,
+        0.01425,
+        0.0099,
+        0.00725,
+        0.00435,
+        0.0019,
+        0.0006
+      ],
+      "rank": 4,
+      "top10_probability": 0.86615,
+      "win_probability": 0.11765
+    },
+    {
+      "driver_id": "antonelli",
+      "expected_position": 6.66775,
+      "explanations": [
+        {
+          "contribution": 0.6574732033623082,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.2022300978082718,
+          "group": "team form"
+        },
+        {
+          "contribution": 0.19404314489804836,
+          "group": "season form"
+        }
+      ],
+      "p10": 2,
+      "p90": 13,
+      "podium_probability": 0.24080000000000001,
+      "position_probabilities": [
+        0.07545,
+        0.0835,
+        0.08185,
+        0.09435,
+        0.10575,
+        0.1168,
+        0.10715,
+        0.07135,
+        0.04735,
+        0.0392,
+        0.0345,
+        0.031,
+        0.0272,
+        0.0237,
+        0.0203,
+        0.01605,
+        0.01195,
+        0.00745,
+        0.00365,
+        0.00145
+      ],
+      "rank": 5,
+      "top10_probability": 0.8227500000000001,
+      "win_probability": 0.07545
+    },
+    {
+      "driver_id": "norris",
+      "expected_position": 6.9178,
+      "explanations": [
+        {
+          "contribution": 0.320493719989813,
+          "group": "season form"
+        },
+        {
+          "contribution": 0.24831342127938127,
+          "group": "recent race form"
+        },
+        {
+          "contribution": 0.23484471673525803,
+          "group": "qualifying result"
+        }
+      ],
+      "p10": 2,
+      "p90": 13,
+      "podium_probability": 0.2146,
+      "position_probabilities": [
+        0.06715,
+        0.0704,
+        0.07705,
+        0.089,
+        0.10435,
+        0.12165,
+        0.1096,
+        0.0813,
+        0.05425,
+        0.04055,
+        0.036,
+        0.02775,
+        0.02905,
+        0.0251,
+        0.0203,
+        0.01775,
+        0.0129,
+        0.0088,
+        0.00555,
+        0.0015
+      ],
+      "rank": 6,
+      "top10_probability": 0.8152999999999999,
+      "win_probability": 0.06715
+    },
+    {
+      "driver_id": "hamilton",
+      "expected_position": 7.9297,
+      "explanations": [
+        {
+          "contribution": 0.27172905087199173,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": 0.20394961828568958,
+          "group": "team form"
+        },
+        {
+          "contribution": 0.168470354136177,
+          "group": "season form"
+        }
+      ],
+      "p10": 3,
+      "p90": 14,
+      "podium_probability": 0.15410000000000001,
+      "position_probabilities": [
+        0.04925,
+        0.0494,
+        0.05545,
+        0.06165,
+        0.071,
+        0.093,
+        0.12705,
+        0.1109,
+        0.0876,
+        0.062,
+        0.0423,
+        0.03645,
+        0.03315,
+        0.0288,
+        0.0253,
+        0.0227,
+        0.0175,
+        0.0139,
+        0.0085,
+        0.0041
+      ],
+      "rank": 7,
+      "top10_probability": 0.7672999999999999,
+      "win_probability": 0.04925
+    },
+    {
+      "driver_id": "tsunoda",
+      "expected_position": 10.115400000000001,
+      "explanations": [
+        {
+          "contribution": 0.24431806656769323,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.11598525799895242,
+          "group": "recent race form"
+        },
+        {
+          "contribution": 0.08022738224292161,
+          "group": "team form"
+        }
+      ],
+      "p10": 4,
+      "p90": 16,
+      "podium_probability": 0.0865,
+      "position_probabilities": [
+        0.02725,
+        0.02785,
+        0.0314,
+        0.03355,
+        0.0388,
+        0.044,
+        0.05885,
+        0.08655,
+        0.09955,
+        0.09755,
+        0.0929,
+        0.07535,
+        0.06445,
+        0.0506,
+        0.04165,
+        0.03595,
+        0.0334,
+        0.02815,
+        0.02055,
+        0.01165
+      ],
+      "rank": 8,
+      "top10_probability": 0.54535,
+      "win_probability": 0.02725
+    },
+    {
+      "driver_id": "sainz",
+      "expected_position": 10.11835,
+      "explanations": [
+        {
+          "contribution": 0.4116580889957216,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.18212970568690387,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.169038410303748,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 4,
+      "p90": 16,
+      "podium_probability": 0.0863,
+      "position_probabilities": [
+        0.0262,
+        0.02895,
+        0.03115,
+        0.03595,
+        0.03605,
+        0.04455,
+        0.0584,
+        0.0839,
+        0.09935,
+        0.10235,
+        0.09295,
+        0.0751,
+        0.0639,
+        0.0492,
+        0.04195,
+        0.03605,
+        0.0331,
+        0.0281,
+        0.0219,
+        0.0109
+      ],
+      "rank": 9,
+      "top10_probability": 0.5468500000000001,
+      "win_probability": 0.0262
+    },
+    {
+      "driver_id": "gasly",
+      "expected_position": 10.402349999999998,
+      "explanations": [
+        {
+          "contribution": -0.11746197951884277,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.09581639508703955,
+          "group": "team form"
+        },
+        {
+          "contribution": 0.08406528059853725,
+          "group": "qualifying result"
+        }
+      ],
+      "p10": 4,
+      "p90": 17,
+      "podium_probability": 0.0828,
+      "position_probabilities": [
+        0.02435,
+        0.02675,
+        0.0317,
+        0.033,
+        0.03535,
+        0.04105,
+        0.0551,
+        0.07475,
+        0.08845,
+        0.09515,
+        0.09405,
+        0.0854,
+        0.07025,
+        0.05925,
+        0.04545,
+        0.0391,
+        0.0345,
+        0.02745,
+        0.02495,
+        0.01395
+      ],
+      "rank": 10,
+      "top10_probability": 0.5056499999999999,
+      "win_probability": 0.02435
+    },
+    {
+      "driver_id": "albon",
+      "expected_position": 11.62655,
+      "explanations": [
+        {
+          "contribution": -0.14864308495762624,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.12336168661604466,
+          "group": "team form"
+        },
+        {
+          "contribution": -0.0733016057543406,
+          "group": "recent qualifying form"
+        }
+      ],
+      "p10": 5,
+      "p90": 18,
+      "podium_probability": 0.06605,
+      "position_probabilities": [
+        0.0203,
+        0.0226,
+        0.02315,
+        0.026,
+        0.0267,
+        0.03035,
+        0.03825,
+        0.0513,
+        0.061,
+        0.07595,
+        0.082,
+        0.08975,
+        0.08345,
+        0.07895,
+        0.0724,
+        0.06245,
+        0.05235,
+        0.0431,
+        0.03375,
+        0.0262
+      ],
+      "rank": 11,
+      "top10_probability": 0.3756,
+      "win_probability": 0.0203
+    },
+    {
+      "driver_id": "hadjar",
+      "expected_position": 12.800799999999999,
+      "explanations": [
+        {
+          "contribution": -0.4044479925013459,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.18330288096662728,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.12197820154495688,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 6,
+      "p90": 19,
+      "podium_probability": 0.05485,
+      "position_probabilities": [
+        0.0172,
+        0.01895,
+        0.0187,
+        0.0197,
+        0.0245,
+        0.02665,
+        0.0288,
+        0.0395,
+        0.0446,
+        0.0486,
+        0.05875,
+        0.06935,
+        0.0762,
+        0.0849,
+        0.086,
+        0.08555,
+        0.0794,
+        0.06815,
+        0.05955,
+        0.04495
+      ],
+      "rank": 12,
+      "top10_probability": 0.2872,
+      "win_probability": 0.0172
+    },
+    {
+      "driver_id": "lawson",
+      "expected_position": 12.88965,
+      "explanations": [
+        {
+          "contribution": -0.23635448531398823,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.22539295853337107,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.22451268848679495,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 6,
+      "p90": 19,
+      "podium_probability": 0.05525000000000001,
+      "position_probabilities": [
+        0.01855,
+        0.0172,
+        0.0195,
+        0.02165,
+        0.023,
+        0.0249,
+        0.02755,
+        0.03425,
+        0.0451,
+        0.04955,
+        0.05745,
+        0.0691,
+        0.0742,
+        0.08395,
+        0.0853,
+        0.08485,
+        0.0822,
+        0.0746,
+        0.0614,
+        0.0457
+      ],
+      "rank": 13,
+      "top10_probability": 0.28125,
+      "win_probability": 0.01855
+    },
+    {
+      "driver_id": "bearman",
+      "expected_position": 13.09795,
+      "explanations": [
+        {
+          "contribution": -0.5047132984936766,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.10983288779715432,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.09817249465198663,
+          "group": "team form"
+        }
+      ],
+      "p10": 6,
+      "p90": 19,
+      "podium_probability": 0.05435,
+      "position_probabilities": [
+        0.0168,
+        0.0186,
+        0.01895,
+        0.0218,
+        0.02225,
+        0.02155,
+        0.0268,
+        0.0328,
+        0.04245,
+        0.04645,
+        0.05705,
+        0.06255,
+        0.07465,
+        0.0796,
+        0.0877,
+        0.0862,
+        0.08425,
+        0.075,
+        0.06815,
+        0.0564
+      ],
+      "rank": 14,
+      "top10_probability": 0.26844999999999997,
+      "win_probability": 0.0168
+    },
+    {
+      "driver_id": "alonso",
+      "expected_position": 13.18945,
+      "explanations": [
+        {
+          "contribution": -0.34234764235198334,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.23476766466338725,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.17971212496769068,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 6,
+      "p90": 19,
+      "podium_probability": 0.052599999999999994,
+      "position_probabilities": [
+        0.0174,
+        0.0174,
+        0.0178,
+        0.01995,
+        0.0209,
+        0.0229,
+        0.02625,
+        0.03375,
+        0.0421,
+        0.0475,
+        0.05195,
+        0.06365,
+        0.0715,
+        0.0805,
+        0.0849,
+        0.08845,
+        0.08385,
+        0.08215,
+        0.0721,
+        0.055
+      ],
+      "rank": 15,
+      "top10_probability": 0.26595,
+      "win_probability": 0.0174
+    },
+    {
+      "driver_id": "doohan",
+      "expected_position": 14.364550000000001,
+      "explanations": [
+        {
+          "contribution": -0.6258716313212755,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.2001763974261877,
+          "group": "recent race form"
+        },
+        {
+          "contribution": -0.1965228280346158,
+          "group": "season form"
+        }
+      ],
+      "p10": 7,
+      "p90": 20,
+      "podium_probability": 0.04165,
+      "position_probabilities": [
+        0.01345,
+        0.0133,
+        0.0149,
+        0.0162,
+        0.0186,
+        0.0192,
+        0.0223,
+        0.0247,
+        0.02915,
+        0.03775,
+        0.04115,
+        0.04555,
+        0.054,
+        0.06185,
+        0.0719,
+        0.0846,
+        0.093,
+        0.10955,
+        0.1159,
+        0.11295
+      ],
+      "rank": 16,
+      "top10_probability": 0.20955000000000001,
+      "win_probability": 0.01345
+    },
+    {
+      "driver_id": "ocon",
+      "expected_position": 14.403,
+      "explanations": [
+        {
+          "contribution": -0.7981956978687564,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.11235481691774482,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.09751918578886018,
+          "group": "team form"
+        }
+      ],
+      "p10": 7,
+      "p90": 20,
+      "podium_probability": 0.04535,
+      "position_probabilities": [
+        0.0132,
+        0.0156,
+        0.01655,
+        0.0159,
+        0.0184,
+        0.0182,
+        0.0216,
+        0.02505,
+        0.03005,
+        0.0355,
+        0.04,
+        0.04615,
+        0.05395,
+        0.05835,
+        0.06915,
+        0.0806,
+        0.0935,
+        0.1036,
+        0.1191,
+        0.12555
+      ],
+      "rank": 17,
+      "top10_probability": 0.21005,
+      "win_probability": 0.0132
+    },
+    {
+      "driver_id": "hulkenberg",
+      "expected_position": 14.4908,
+      "explanations": [
+        {
+          "contribution": -0.7152443938069397,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.20205367527124068,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.1854117936843041,
+          "group": "team form"
+        }
+      ],
+      "p10": 6,
+      "p90": 20,
+      "podium_probability": 0.04525,
+      "position_probabilities": [
+        0.0142,
+        0.01555,
+        0.0155,
+        0.0154,
+        0.01885,
+        0.02105,
+        0.0209,
+        0.02605,
+        0.02875,
+        0.0307,
+        0.03625,
+        0.04375,
+        0.05115,
+        0.06065,
+        0.0704,
+        0.0796,
+        0.08885,
+        0.1036,
+        0.12225,
+        0.13655
+      ],
+      "rank": 18,
+      "top10_probability": 0.20695,
+      "win_probability": 0.0142
+    },
+    {
+      "driver_id": "stroll",
+      "expected_position": 14.58495,
+      "explanations": [
+        {
+          "contribution": -0.5987940736269484,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.2058125978916135,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.16710318902891336,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 7,
+      "p90": 20,
+      "podium_probability": 0.0406,
+      "position_probabilities": [
+        0.0148,
+        0.0123,
+        0.0135,
+        0.0157,
+        0.01625,
+        0.01755,
+        0.0218,
+        0.0242,
+        0.0282,
+        0.0326,
+        0.04075,
+        0.04375,
+        0.0513,
+        0.06105,
+        0.0697,
+        0.08025,
+        0.092,
+        0.11105,
+        0.12255,
+        0.1307
+      ],
+      "rank": 19,
+      "top10_probability": 0.1969,
+      "win_probability": 0.0148
+    },
+    {
+      "driver_id": "bortoleto",
+      "expected_position": 15.2418,
+      "explanations": [
+        {
+          "contribution": -0.8324864798117823,
+          "group": "qualifying result"
+        },
+        {
+          "contribution": -0.23333252271045335,
+          "group": "season form"
+        },
+        {
+          "contribution": -0.21629353394965678,
+          "group": "recent race form"
+        }
+      ],
+      "p10": 7,
+      "p90": 20,
+      "podium_probability": 0.0404,
+      "position_probabilities": [
+        0.0122,
+        0.01325,
+        0.01495,
+        0.01395,
+        0.0155,
+        0.01505,
+        0.01955,
+        0.01975,
+        0.0259,
+        0.0282,
+        0.03205,
+        0.0388,
+        0.0402,
+        0.0491,
+        0.05695,
+        0.06605,
+        0.08335,
+        0.1009,
+        0.13365,
+        0.22065
+      ],
+      "rank": 20,
+      "top10_probability": 0.17830000000000001,
+      "win_probability": 0.0122
+    }
+  ],
+  "event_id": "2025-05",
+  "generated_at": "2026-11-28T10:09:10.366738Z",
+  "id": "2025-05-race-reconstructed-921cb0923f6d",
+  "input_snapshot_ids": [
+    "2022-01-Q_40ba83ac6bfa146d",
+    "2022-01-R_a6bf1a846d46c827",
+    "2022-02-Q_fb43ad8a5d0ccbf4",
+    "2022-02-R_d68fb5c2f021ae29",
+    "2022-03-Q_eef6de7254ec841f",
+    "2022-03-R_75753ff801048ec0",
+    "2022-04-Q_ee9e4b29379a4125",
+    "2022-04-R_acc1db31b4c352e3",
+    "2022-05-Q_25f9e6a5febf0202",
+    "2022-05-R_72957ebd59de539f",
+    "2022-06-Q_ab309829d20111c7",
+    "2022-06-R_bb13832109399dfa",
+    "2022-07-Q_e44116f5565fb4be",
+    "2022-07-R_80e331d151984a7c",
+    "2022-08-Q_21ca6e555bfefe58",
+    "2022-08-R_1a3c6f4d3d983a94",
+    "2022-09-Q_120c2f931be529cb",
+    "2022-09-R_754c18bed38ca4c0",
+    "2022-10-Q_7985b9134be7821a",
+    "2022-10-R_68285c7ccf7c82d2",
+    "2022-11-Q_af793d8d29e3170a",
+    "2022-11-R_42e15911b760a2c8",
+    "2022-12-Q_c0c649c866511a01",
+    "2022-12-R_fe7cb2f278fe537b",
+    "2022-13-Q_e4718dae6f47ab06",
+    "2022-13-R_b9820437de289c28",
+    "2022-14-Q_4960d5776745409a",
+    "2022-14-R_51df3dad782217c3",
+    "2022-15-Q_6c8611c16f172cc3",
+    "2022-15-R_6d067a8c916ef5d1",
+    "2022-16-Q_084c2fd507de4e97",
+    "2022-16-R_3237e09a1a449179",
+    "2022-17-Q_d7da364eccc1d50a",
+    "2022-17-R_1a46ea728e80e6a4",
+    "2022-18-Q_04289245a05979b3",
+    "2022-18-R_21bd88efa395199b",
+    "2022-19-Q_da98fd97f32503cb",
+    "2022-19-R_35d0d09a88bb8565",
+    "2022-20-Q_f8f19465176ae716",
+    "2022-20-R_5b463eb63c69cbeb",
+    "2022-21-Q_4ca104acd537ee7f",
+    "2022-21-R_67285184e9d765b8",
+    "2022-22-Q_865d7d34a0715da2",
+    "2022-22-R_bc4bb4d6916c908a",
+    "2023-01-Q_25b1efeb59690916",
+    "2023-01-R_150cf0acebd4582d",
+    "2023-02-Q_6ac6953f04c9684c",
+    "2023-02-R_6bb5656c65feb755",
+    "2023-03-Q_334b1f6230746143",
+    "2023-03-R_e9d11b2f1f075e4e",
+    "2023-04-Q_1f03e2caa2940220",
+    "2023-04-R_1774874e22239405",
+    "2023-05-Q_d7b6de238ef5da86",
+    "2023-05-R_8ee6943e81db4fa9",
+    "2023-06-Q_571ad665d36e471c",
+    "2023-06-R_55adaa761bcea88e",
+    "2023-07-Q_9db0dac27c2ede87",
+    "2023-07-R_9ce10c7b2620aaeb",
+    "2023-08-Q_df479e9ac462be1e",
+    "2023-08-R_415f830ef108ca2e",
+    "2023-09-Q_0cb54ae78ca3e224",
+    "2023-09-R_de6f85704c8c5fe1",
+    "2023-10-Q_fed03fe9dca128c3",
+    "2023-10-R_929b061568059859",
+    "2023-11-Q_c3c5af07820bf62a",
+    "2023-11-R_9d0456c3dcaf1048",
+    "2023-12-Q_8e4690aa51d8f6b1",
+    "2023-12-R_5c33a128967f709a",
+    "2023-13-Q_8d0284ae8d8c12c4",
+    "2023-13-R_0a7410bc8a9c7627",
+    "2023-14-Q_eb103125e7827e72",
+    "2023-14-R_26fcb14371915470",
+    "2023-15-Q_978d361f7f457573",
+    "2023-15-R_c61c962d697f3453",
+    "2023-16-Q_f622f25ffc5695b6",
+    "2023-16-R_a077f92b2c7e9cd3",
+    "2023-17-Q_9234d622d8b22a46",
+    "2023-17-R_9f07269a5633a6ca",
+    "2023-18-Q_50cb2bb3021cc308",
+    "2023-18-R_579dd2c505b8e5ea",
+    "2023-19-Q_9f040a903b8a0374",
+    "2023-19-R_161834dfd23dbfd7",
+    "2023-20-Q_559747b6524ef326",
+    "2023-20-R_4b2d9a6c8a3b79e9",
+    "2023-21-Q_ab5f195c1679ad32",
+    "2023-21-R_0d269e2f969a5d25",
+    "2023-22-Q_b3f42f394b0a433e",
+    "2023-22-R_f07dbccafa7b26b1",
+    "2024-01-Q_94de2b5dfc50f650",
+    "2024-01-R_86afcd8272767915",
+    "2024-02-Q_5e36fb11e29a49ac",
+    "2024-02-R_5d4f69f689011a20",
+    "2024-03-Q_72634e5d59173137",
+    "2024-03-R_e158b45b9f1202e0",
+    "2024-04-Q_fd6b1de71681be77",
+    "2024-04-R_90864d87f248f48f",
+    "2024-05-Q_7d660dc50f5baf5c",
+    "2024-05-R_4f1d4fbeccb36d69",
+    "2024-06-Q_3038f3f8ce79be49",
+    "2024-06-R_ebffa7d109df2d11",
+    "2024-07-Q_bc7c48a22db81827",
+    "2024-07-R_36b339b82223e38c",
+    "2024-08-Q_9823b85c826becc5",
+    "2024-08-R_ecd8fe350f9c1efc",
+    "2024-09-Q_3d535b2c052a34d4",
+    "2024-09-R_cf4edc7971bbc559",
+    "2024-10-Q_3e002a6f3bb80d6f",
+    "2024-10-R_fcc303fb843754b4",
+    "2024-11-Q_44071e5e5c6f5530",
+    "2024-11-R_aefc07861c8f72cc",
+    "2024-12-Q_6321722a47439505",
+    "2024-12-R_29caa99cfac4b3a2",
+    "2024-13-Q_da825eb1c6a2bdba",
+    "2024-13-R_62aca721f634766b",
+    "2024-14-Q_d2d96fd435796a76",
+    "2024-14-R_25220ac0c257bbfa",
+    "2024-15-Q_0d69648109628503",
+    "2024-15-R_53d53214b5107bf6",
+    "2024-16-Q_ef5cf6eb982580fb",
+    "2024-16-R_3a44705d69d28959",
+    "2024-17-Q_950ba07f4dc1e889",
+    "2024-17-R_7dee2e957db3c514",
+    "2024-18-Q_db8d8a103b97ee08",
+    "2024-18-R_ef5f536572a3ae96",
+    "2024-19-Q_522dd8a03ba8a302",
+    "2024-19-R_e45acb8c70d91545",
+    "2024-20-Q_229bcfff100bb0a5",
+    "2024-20-R_3ac7fca59045f17d",
+    "2024-21-Q_ea60758e3cc4fd6e",
+    "2024-21-R_b905ad4cb59c1c0f",
+    "2024-22-Q_5637614e50eee021",
+    "2024-22-R_95f88c0282d2d0ca",
+    "2024-23-Q_312ebf63b91d9282",
+    "2024-23-R_c000dbd56626431f",
+    "2024-24-Q_1b6d9b6e192fab61",
+    "2024-24-R_af86437d0dac453b",
+    "2025-01-Q_640ad55ea2f3565f",
+    "2025-01-R_2994bcc21f6a6c17",
+    "2025-02-Q_354a80ce4e7c3a05",
+    "2025-02-R_2a339acd81739092",
+    "2025-03-Q_8007dbd041200246",
+    "2025-03-R_5a979baccdd73040",
+    "2025-04-Q_db3d58ed0e1fcbc8",
+    "2025-04-R_baa3e36b0271de2b",
+    "2025-05-FP1_f2d733775c0bfb0f",
+    "2025-05-FP2_f19162bdbc28eea6",
+    "2025-05-FP3_4ad9a2b762260b54",
+    "2025-05-Q_73784e86f7e29772"
+  ],
+  "kind": "reconstructed",
+  "model_kind": "catboost",
+  "model_version": "race-fold-f847cebb024e",
+  "sample_count": 20000,
+  "schema_version": "1.0",
+  "seed": 42,
+  "target": "race",
+  "training_cutoff": "2025-04-13T16:41:26.424000Z"
+}

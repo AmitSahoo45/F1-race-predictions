@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from hashlib import sha256
@@ -25,9 +26,27 @@ from f1forecast.evaluation import (
     evaluate_event,
     promotion_decision,
 )
-from f1forecast.features import NUMERIC_FEATURES, completed_session_rows, missing_feature_groups
-from f1forecast.modeling import fit_ranker, predict_scores, score_explanations
-from f1forecast.probabilities import OrderSamples, fit_temperature, sample_orders
+from f1forecast.features import (
+    NUMERIC_FEATURES,
+    _baseline_score,
+    completed_session_rows,
+    missing_feature_groups,
+)
+from f1forecast.modeling import (
+    TARGET_HYPERPARAMETERS,
+    feature_columns_for_target,
+    fit_ranker,
+    predict_scores,
+    score_explanations,
+)
+from f1forecast.probabilities import (
+    CalibrationParams,
+    OrderSamples,
+    fit_calibration,
+    sample_orders,
+)
+
+INVALID_STATUS_PATTERN = r"DNS|DID NOT START|DNQ|DID NOT QUALIFY|DSQ|DISQUAL|WITHDREW"
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,44 @@ class TrainedArtifact:
     temperature: float
     version: str
     model: CatBoostRanker
+    chaos_temperature: float | None = None
+    chaos_weight: float = 0.0
+
+
+def _resolve_recipe(
+    target: str,
+    *,
+    iterations: int | None = None,
+    depth: int | None = None,
+    learning_rate: float | None = None,
+    l2_leaf_reg: float | None = None,
+    feature_columns: Sequence[str] | None = None,
+    min_train_events: int = 3,
+    seed: int = 42,
+    allow_partial_training: bool = True,
+) -> dict[str, Any]:
+    if target not in TARGET_HYPERPARAMETERS:
+        raise ValueError("target must be qualifying or race")
+    defaults = TARGET_HYPERPARAMETERS[target]
+    features = (
+        list(feature_columns)
+        if feature_columns is not None
+        else list(feature_columns_for_target(target))
+    )
+    return {
+        "iterations": int(iterations if iterations is not None else defaults["iterations"]),
+        "depth": int(depth if depth is not None else defaults["depth"]),
+        "learning_rate": float(
+            learning_rate if learning_rate is not None else defaults["learning_rate"]
+        ),
+        "l2_leaf_reg": float(l2_leaf_reg if l2_leaf_reg is not None else defaults["l2_leaf_reg"]),
+        "random_seed": int(seed),
+        "ranking_objective": "PairLogit",
+        "calibration_family": "mixture_pl",
+        "allow_partial_training": bool(allow_partial_training),
+        "feature_columns": features,
+        "min_train_events": int(min_train_events),
+    }
 
 
 def _canonical_value(value: Any) -> Any:
@@ -229,7 +286,7 @@ def _complete_events(rows: pd.DataFrame) -> pd.DataFrame:
             if "status" in group
             else pd.Series("", index=group.index)
         )
-        invalid = statuses.str.contains(r"DNS|DID NOT START|DNQ|DID NOT QUALIFY|DSQ|DISQUAL")
+        invalid = statuses.str.contains(INVALID_STATUS_PATTERN)
         if (
             weekend_known
             and len(group) >= 2
@@ -242,37 +299,104 @@ def _complete_events(rows: pd.DataFrame) -> pd.DataFrame:
     return rows.loc[rows["event_id"].isin(keep)].copy()
 
 
+def _trainable_events(
+    rows: pd.DataFrame, *, allow_partial: bool = True, min_partial_classified: int = 10
+) -> pd.DataFrame:
+    """Return events eligible for PairLogit fitting without fabricating DNS/DSQ places.
+
+    Complete events are kept verbatim. When ``allow_partial`` is enabled, events
+    with verified pre-session rosters that lost a few starters to DNS/DSQ keep
+    their classified finishers (requiring at least ``min_partial_classified``
+    uniquely ranked drivers) and preserve exact relative ordering via dense ranks.
+    """
+    if not allow_partial:
+        return _complete_events(rows)
+    frames: list[pd.DataFrame] = []
+    for _, group in rows.groupby("event_id", sort=False):
+        weekend_known = (
+            "weekend_complete_at" in group and _time(group["weekend_complete_at"]).notna().all()
+        )
+        if not weekend_known or len(group) < 2 or _used_ids(group, "unexpected_actual_entrants"):
+            continue
+        positions = pd.to_numeric(group["position"], errors="coerce")
+        statuses = (
+            group["status"].astype(str).str.upper()
+            if "status" in group
+            else pd.Series("", index=group.index)
+        )
+        invalid = statuses.str.contains(INVALID_STATUS_PATTERN)
+        if (
+            not invalid.any()
+            and positions.notna().all()
+            and set(positions) == set(range(1, len(group) + 1))
+        ):
+            frames.append(group.copy())
+            continue
+        valid = group.loc[~invalid & positions.notna() & positions.ge(1)].copy()
+        if len(valid) < min_partial_classified:
+            continue
+        valid_positions = pd.to_numeric(valid["position"], errors="coerce")
+        if valid_positions.duplicated().any():
+            continue
+        valid["position"] = valid_positions.rank(method="first").astype(int)
+        frames.append(valid)
+    return pd.concat(frames, ignore_index=True) if frames else rows.iloc[0:0].copy()
+
+
 def baseline_scores(rows: pd.DataFrame, target: str, name: str) -> pd.Series:
     """Field-relative simple baseline scores; larger values imply better rank."""
     column = {
         "recent_qualifying": "recent_qualifying_rank",
         "practice_pace": "practice_pace_gap_s",
+        "best_practice_pace": "best_practice_pace_gap_s",
         "qualifying_result": "qualifying_position",
     }
     if name == "blended":
-        return cast(pd.Series, rows["baseline_score"].astype(float).fillna(0.5))
+        if "baseline_score" in rows:
+            return cast(pd.Series, rows["baseline_score"].astype(float).fillna(0.5))
+        return _baseline_score(rows, target)
+    if name == "blended_best":
+        if target != "qualifying":
+            raise ValueError(f"unknown baseline {name!r} for {target}")
+        if "baseline_best_score" in rows:
+            return cast(pd.Series, rows["baseline_best_score"].astype(float).fillna(0.5))
+        return _baseline_score(rows, target, practice_column="best_practice_pace_gap_s")
     allowed = (
-        ("recent_qualifying", "practice_pace") if target == "qualifying" else ("qualifying_result",)
+        ("recent_qualifying", "practice_pace", "best_practice_pace")
+        if target == "qualifying"
+        else ("qualifying_result",)
     )
     if name not in allowed:
         raise ValueError(f"unknown baseline {name!r} for {target}")
+    if column[name] not in rows:
+        return pd.Series(0.5, index=rows.index, dtype=float)
     values = pd.to_numeric(rows[column[name]], errors="coerce")
     return (1 - values.rank(pct=True, ascending=True)).fillna(0.5)
 
 
 def _baseline_names(target: str) -> tuple[str, ...]:
     return (
-        ("recent_qualifying", "practice_pace", "blended")
+        ("recent_qualifying", "practice_pace", "best_practice_pace", "blended", "blended_best")
         if target == "qualifying"
         else ("qualifying_result", "blended")
     )
 
 
-def _baseline_oof(rows: pd.DataFrame, target: str, name: str) -> pd.DataFrame:
+def _baseline_oof(
+    rows: pd.DataFrame,
+    target: str,
+    name: str,
+    *,
+    feature_columns: Sequence[str] | None = None,
+) -> pd.DataFrame:
+    checked = feature_columns if feature_columns is not None else feature_columns_for_target(target)
     records = []
     for _, group in _event_groups(rows.loc[rows["season"].between(2022, 2024)], target):
         if _complete_events(group).empty or _required_input_error(
-            group, target, missing_feature_groups(group, target)
+            group,
+            target,
+            missing_feature_groups(group, target, feature_columns=checked),
+            feature_columns=checked,
         ):
             continue
         frame = group[["event_id", "driver_id", "position"]].copy()
@@ -296,21 +420,41 @@ def _baseline_oof(rows: pd.DataFrame, target: str, name: str) -> pd.DataFrame:
     return pd.concat(records, ignore_index=True)
 
 
+def _calibration_from_prior_oof(
+    oof: pd.DataFrame, cutoff: pd.Timestamp
+) -> tuple[CalibrationParams, int]:
+    eligible = oof.loc[_time(oof["event_end"]).lt(cutoff)]
+    if eligible.empty:
+        return CalibrationParams(temperature=1.0), 0
+    return (
+        fit_calibration(eligible, training_cutoff=cutoff),
+        int(eligible["event_id"].nunique()),
+    )
+
+
 def _select_baseline(
-    rows: pd.DataFrame, target: str, *, n_samples: int, seed: int
-) -> tuple[str, float, dict[str, dict[str, float | None]]]:
+    rows: pd.DataFrame,
+    target: str,
+    *,
+    n_samples: int,
+    seed: int,
+    feature_columns: Sequence[str] | None = None,
+) -> tuple[str, CalibrationParams, dict[str, dict[str, float | None]]]:
     """Choose on development only, with each development event calibrated on prior ones."""
+    checked = feature_columns if feature_columns is not None else feature_columns_for_target(target)
     candidates: dict[str, dict[str, float | None]] = {}
     cutoff = pd.Timestamp("2025-01-01T00:00:00Z")
     for name in _baseline_names(target):
-        oof = _baseline_oof(rows, target, name)
+        oof = _baseline_oof(rows, target, name, feature_columns=checked)
         results = []
         for _, group in _event_groups(rows.loc[rows["season"].between(2022, 2024)], target):
-            temperature, _ = _temp_from_prior_oof(oof, group["cutoff"].iloc[0])
+            cal, _ = _calibration_from_prior_oof(oof, group["cutoff"].iloc[0])
             sample = sample_orders(
                 group["driver_id"].tolist(),
                 baseline_scores(group, target, name).to_numpy(),
-                temperature=temperature,
+                temperature=cal.temperature,
+                chaos_temperature=cal.chaos_temperature,
+                chaos_weight=cal.chaos_weight,
                 seed=seed,
                 n_samples=n_samples,
             )
@@ -321,7 +465,11 @@ def _select_baseline(
             statuses = {
                 str(row["driver_id"]): str(row.get("status", "")) for _, row in group.iterrows()
             }
-            results.append(_evaluate_completed_weekend(sample, actual, statuses, group))
+            results.append(
+                _evaluate_completed_weekend(
+                    sample, actual, statuses, group, feature_columns=checked
+                )
+            )
         summary = aggregate_evaluations(results, seed=seed, bootstrap_samples=0)
         candidates[name] = {
             "probability_loss": summary.get("probability_loss"),
@@ -339,9 +487,9 @@ def _select_baseline(
         )[0]
     else:
         winner = "recent_qualifying" if target == "qualifying" else "qualifying_result"
-    all_oof = _baseline_oof(rows, target, winner)
-    temp, _ = _temp_from_prior_oof(all_oof, cutoff)
-    return winner, temp, candidates
+    all_oof = _baseline_oof(rows, target, winner, feature_columns=checked)
+    cal, _ = _calibration_from_prior_oof(all_oof, cutoff)
+    return winner, cal, candidates
 
 
 def _event_groups(rows: pd.DataFrame, target: str) -> list[tuple[str, pd.DataFrame]]:
@@ -367,9 +515,10 @@ def _event_groups(rows: pd.DataFrame, target: str) -> list[tuple[str, pd.DataFra
 
 
 def _oof_for_calibration(
-    rows: pd.DataFrame, target: str, *, iterations: int, min_train_events: int, seed: int
+    rows: pd.DataFrame, target: str, *, recipe: dict[str, Any]
 ) -> pd.DataFrame:
     groups = _event_groups(rows.loc[rows["season"].between(2022, 2024)], target)
+    features = recipe["feature_columns"]
     oof = []
     for event, held in groups:
         earlier = rows.loc[
@@ -378,18 +527,31 @@ def _oof_for_calibration(
             & rows["event_id"].ne(event)
             & rows["season"].between(2022, 2024)
         ]
-        earlier = _complete_events(earlier)
+        earlier = _trainable_events(earlier, allow_partial=recipe["allow_partial_training"])
         if (
-            earlier["event_id"].nunique() < min_train_events
+            earlier["event_id"].nunique() < recipe["min_train_events"]
             or not _complete_events(held).shape[0]
-            or _required_input_error(held, target, missing_feature_groups(held, target))
+            or _required_input_error(
+                held,
+                target,
+                missing_feature_groups(held, target, feature_columns=features),
+                feature_columns=features,
+            )
         ):
             continue
         validate_training_rows(earlier, held["cutoff"].min())
-        model = fit_ranker(earlier, iterations=iterations, random_seed=seed)
+        model = fit_ranker(
+            earlier,
+            feature_columns=features,
+            iterations=recipe["iterations"],
+            depth=recipe["depth"],
+            learning_rate=recipe["learning_rate"],
+            l2_leaf_reg=recipe["l2_leaf_reg"],
+            random_seed=recipe["random_seed"],
+        )
         prediction = held[["event_id", "driver_id", "position"]].copy()
         prediction["event_end"] = held["weekend_complete_at"].iloc[0]
-        prediction["score"] = predict_scores(model, held)
+        prediction["score"] = predict_scores(model, held, feature_columns=features)
         prediction["prediction_provenance"] = "chronological_oof"
         prediction["feature_provenance"] = held["feature_provenance"].to_numpy()
         oof.append(prediction)
@@ -408,19 +570,14 @@ def _oof_for_calibration(
     return pd.concat(oof, ignore_index=True)
 
 
-def _temp_from_prior_oof(oof: pd.DataFrame, cutoff: pd.Timestamp) -> tuple[float, int]:
-    eligible = oof.loc[_time(oof["event_end"]).lt(cutoff)]
-    if eligible.empty:
-        return 1.0, 0
-    return fit_temperature(eligible, training_cutoff=cutoff), int(eligible["event_id"].nunique())
-
-
 def _forecast_distribution(samples: OrderSamples) -> dict[str, Any]:
     """Keep the sampled position histogram, without the large raw-order array."""
     return {
         "driver_ids": list(samples.driver_ids),
         "scores": samples.scores.tolist(),
         "temperature": samples.temperature,
+        "chaos_temperature": samples.chaos_temperature,
+        "chaos_weight": samples.chaos_weight,
         "position_probabilities": samples.position_probabilities.tolist(),
         "expected_positions": samples.expected_positions.tolist(),
         "win_probabilities": samples.win_probabilities.tolist(),
@@ -436,20 +593,16 @@ def _fold_version(
     target: str,
     cutoff: pd.Timestamp,
     training_events: list[str],
-    iterations: int,
-    min_train_events: int,
-    seed: int,
+    recipe: dict[str, Any],
 ) -> str:
-    recipe = {
+    payload = {
         "training_dataset_sha256": training_hash,
         "target": target,
         "cutoff": cutoff.isoformat(),
         "training_events": training_events,
-        "iterations": iterations,
-        "min_train_events": min_train_events,
-        "seed": seed,
+        "training_config": recipe,
     }
-    digest = sha256(json.dumps(recipe, sort_keys=True).encode("utf-8")).hexdigest()
+    digest = sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
     return f"{target}-fold-{digest[:12]}"
 
 
@@ -472,6 +625,8 @@ def _evaluate_completed_weekend(
     actual: dict[str, int | None],
     statuses: dict[str, str],
     held: pd.DataFrame,
+    *,
+    feature_columns: Sequence[str] | None = None,
 ) -> EventEvaluation:
     weekend = _time(held["weekend_complete_at"])
     target_end = _time(held["target_session_end"])
@@ -489,7 +644,13 @@ def _evaluate_completed_weekend(
     evaluation = evaluate_event(samples, actual, statuses=statuses)
     unexpected = _used_ids(held, "unexpected_actual_entrants")
     target = str(held["target"].iloc[0])
-    input_error = _required_input_error(held, target, missing_feature_groups(held, target))
+    checked = feature_columns if feature_columns is not None else feature_columns_for_target(target)
+    input_error = _required_input_error(
+        held,
+        target,
+        missing_feature_groups(held, target, feature_columns=checked),
+        feature_columns=checked,
+    )
     if unexpected or input_error:
         return EventEvaluation(
             False,
@@ -511,13 +672,17 @@ def _evaluate_completed_weekend(
 
 
 def _required_input_error(
-    held: pd.DataFrame, target: str, missing_pattern: list[str]
+    held: pd.DataFrame,
+    target: str,
+    missing_pattern: list[str],
+    *,
+    feature_columns: Sequence[str] | None = None,
 ) -> str | None:
     """Apply live required-input rules; optional-case approval is a later gate."""
     from f1forecast.operations import validate_inputs
 
     try:
-        validate_inputs(held, target, [missing_pattern])
+        validate_inputs(held, target, [missing_pattern], feature_columns=feature_columns)
     except ValueError as error:
         return str(error)
     return None
@@ -528,16 +693,33 @@ def walk_forward_backtest(
     target: str,
     *,
     min_train_events: int = 3,
-    iterations: int = 300,
+    iterations: int | None = None,
+    depth: int | None = None,
+    learning_rate: float | None = None,
+    l2_leaf_reg: float | None = None,
+    feature_columns: Sequence[str] | None = None,
+    allow_partial_training: bool = True,
     seed: int = 42,
     n_samples: int = 20_000,
 ) -> dict[str, Any]:
     """Retrain after prior completed events and evaluate by whole weekend.
 
     2022-24 are development, 2025 is locked test, and 2026 is separate.
-    Temperature for 2025/26 is learned only from earlier development OOF
-    predictions; held-out results never choose a temperature.
+    Calibration for 2025/26 is learned only from earlier development OOF
+    predictions; held-out results never choose model settings or calibration.
     """
+    recipe = _resolve_recipe(
+        target,
+        iterations=iterations,
+        depth=depth,
+        learning_rate=learning_rate,
+        l2_leaf_reg=l2_leaf_reg,
+        feature_columns=feature_columns,
+        min_train_events=min_train_events,
+        seed=seed,
+        allow_partial_training=allow_partial_training,
+    )
+    features = recipe["feature_columns"]
     dataset_hash = input_dataset_sha256(rows)
     validate_feature_cutoffs(rows)
     groups = _event_groups(rows, target)
@@ -554,10 +736,10 @@ def walk_forward_backtest(
             "feature_provenance",
         ]
     )
-    baseline_name, fixed_baseline_temp, baseline_candidates = _select_baseline(
-        rows, target, n_samples=n_samples, seed=seed
+    baseline_name, fixed_baseline_cal, baseline_candidates = _select_baseline(
+        rows, target, n_samples=n_samples, seed=seed, feature_columns=features
     )
-    baseline_oof = _baseline_oof(rows, target, baseline_name)
+    baseline_oof = _baseline_oof(rows, target, baseline_name, feature_columns=features)
     records: list[dict[str, Any]] = []
     by_period: dict[str, dict[str, list[EventEvaluation]]] = {
         name: {"learned": [], "baseline": []}
@@ -582,34 +764,48 @@ def walk_forward_backtest(
             & _time(rows["weekend_complete_at"]).lt(cutoff)
             & rows["event_id"].ne(event)
         ]
-        earlier = _complete_events(earlier)
+        earlier = _trainable_events(earlier, allow_partial=recipe["allow_partial_training"])
         actual = {
             str(row["driver_id"]): None if pd.isna(row["position"]) else int(row["position"])
             for _, row in held.iterrows()
         }
         status = {str(row["driver_id"]): str(row.get("status", "")) for _, row in held.iterrows()}
-        missing_pattern = missing_feature_groups(held, target)
-        required_input_error = _required_input_error(held, target, missing_pattern)
+        missing_pattern = missing_feature_groups(held, target, feature_columns=features)
+        required_input_error = _required_input_error(
+            held, target, missing_pattern, feature_columns=features
+        )
         training_events = sorted(str(value) for value in earlier["event_id"].unique())
         latest_complete = _time(earlier["weekend_complete_at"]).max()
         learned_forecast = None
         model_version = None
         training_hash = None
-        if earlier["event_id"].nunique() >= min_train_events:
+        if earlier["event_id"].nunique() >= recipe["min_train_events"]:
             validate_training_rows(earlier, cutoff)
-            model = fit_ranker(earlier, iterations=iterations, random_seed=seed)
-            scores = predict_scores(model, held)
-            temp, calibration_events = _temp_from_prior_oof(oof, cutoff)
+            model = fit_ranker(
+                earlier,
+                feature_columns=features,
+                iterations=recipe["iterations"],
+                depth=recipe["depth"],
+                learning_rate=recipe["learning_rate"],
+                l2_leaf_reg=recipe["l2_leaf_reg"],
+                random_seed=recipe["random_seed"],
+            )
+            scores = predict_scores(model, held, feature_columns=features)
+            cal, calibration_events = _calibration_from_prior_oof(oof, cutoff)
             learned_samples = sample_orders(
                 held["driver_id"].tolist(),
                 scores,
-                temperature=temp,
+                temperature=cal.temperature,
+                chaos_temperature=cal.chaos_temperature,
+                chaos_weight=cal.chaos_weight,
                 seed=seed,
                 n_samples=n_samples,
             )
-            learned_eval = _evaluate_completed_weekend(learned_samples, actual, status, held)
+            learned_eval = _evaluate_completed_weekend(
+                learned_samples, actual, status, held, feature_columns=features
+            )
             learned_forecast = _forecast_distribution(learned_samples)
-            method, contributions = score_explanations(model, held)
+            method, contributions = score_explanations(model, held, feature_columns=features)
             learned_forecast["explanation_method"] = method
             learned_forecast["explanations"] = {
                 str(driver): [
@@ -619,9 +815,7 @@ def walk_forward_backtest(
                 for driver, groups in zip(held["driver_id"], contributions, strict=True)
             }
             training_hash = input_dataset_sha256(earlier)
-            model_version = _fold_version(
-                training_hash, target, cutoff, training_events, iterations, min_train_events, seed
-            )
+            model_version = _fold_version(training_hash, target, cutoff, training_events, recipe)
             if period == "development_2022_2024" and learned_eval.full_order:
                 prediction = held[["event_id", "driver_id", "position"]].copy()
                 prediction["event_end"] = held["weekend_complete_at"].iloc[0]
@@ -632,26 +826,32 @@ def walk_forward_backtest(
         else:
             learned_eval = None
             calibration_events = 0
-        baseline_temp = (
-            _temp_from_prior_oof(baseline_oof, cutoff)[0]
+        baseline_cal = (
+            _calibration_from_prior_oof(baseline_oof, cutoff)[0]
             if period == "development_2022_2024"
-            else fixed_baseline_temp
+            else fixed_baseline_cal
         )
         baseline_samples = sample_orders(
             held["driver_id"].tolist(),
             baseline_scores(held, target, baseline_name).to_numpy(),
-            temperature=baseline_temp,
+            temperature=baseline_cal.temperature,
+            chaos_temperature=baseline_cal.chaos_temperature,
+            chaos_weight=baseline_cal.chaos_weight,
             seed=seed,
             n_samples=n_samples,
         )
-        baseline_eval = _evaluate_completed_weekend(baseline_samples, actual, status, held)
+        baseline_eval = _evaluate_completed_weekend(
+            baseline_samples, actual, status, held, feature_columns=features
+        )
         baseline_forecast = _forecast_distribution(baseline_samples)
         baseline_forecast["explanation_method"] = "baseline ranking score"
         baseline_forecast["explanations"] = {
-            str(driver): [{
-                "group": f"{baseline_name.replace('_', ' ')} baseline score",
-                "contribution": float(score),
-            }]
+            str(driver): [
+                {
+                    "group": f"{baseline_name.replace('_', ' ')} baseline score",
+                    "contribution": float(score),
+                }
+            ]
             for driver, score in zip(
                 baseline_samples.driver_ids, baseline_samples.scores, strict=True
             )
@@ -707,7 +907,9 @@ def walk_forward_backtest(
                 "used_session_ids": _used_ids(held, "used_session_ids"),
                 "calibration_oof_events": calibration_events,
                 "baseline_name": baseline_name,
-                "baseline_temperature": baseline_temp,
+                "baseline_temperature": baseline_cal.temperature,
+                "baseline_chaos_temperature": baseline_cal.chaos_temperature,
+                "baseline_chaos_weight": baseline_cal.chaos_weight,
                 "baseline_forecast": baseline_forecast,
                 "learned_forecast": learned_forecast,
                 "missing_pattern": missing_pattern,
@@ -783,15 +985,12 @@ def walk_forward_backtest(
         "periods": summaries,
         "promotion_passed": promotion,
         "calibration_source": "2022-2024 chronological OOF",
-        "training_config": {
-            "iterations": iterations,
-            "random_seed": seed,
-            "ranking_objective": "PairLogit",
-            "feature_columns": list(NUMERIC_FEATURES),
-            "min_train_events": min_train_events,
-        },
+        "calibration_family": "mixture_pl",
+        "training_config": recipe,
         "baseline_name": baseline_name,
-        "baseline_temperature": fixed_baseline_temp,
+        "baseline_temperature": fixed_baseline_cal.temperature,
+        "baseline_chaos_temperature": fixed_baseline_cal.chaos_temperature,
+        "baseline_chaos_weight": fixed_baseline_cal.chaos_weight,
         "baseline_development_candidates": baseline_candidates,
         "baseline_selection_provenance": "posthoc development 2022-2024",
         "promotion_paired_2025": {"learned": learned, "baseline": baseline},
@@ -813,31 +1012,56 @@ def fit_final_model(
     *,
     training_cutoff: str | pd.Timestamp,
     output_dir: str | Path,
-    iterations: int = 300,
+    iterations: int | None = None,
+    depth: int | None = None,
+    learning_rate: float | None = None,
+    l2_leaf_reg: float | None = None,
+    feature_columns: Sequence[str] | None = None,
+    allow_partial_training: bool = True,
     min_train_events: int = 3,
     seed: int = 42,
 ) -> TrainedArtifact:
     """Save a target ranker plus auditable training and calibration metadata."""
+    recipe = _resolve_recipe(
+        target,
+        iterations=iterations,
+        depth=depth,
+        learning_rate=learning_rate,
+        l2_leaf_reg=l2_leaf_reg,
+        feature_columns=feature_columns,
+        min_train_events=min_train_events,
+        seed=seed,
+        allow_partial_training=allow_partial_training,
+    )
+    features = recipe["feature_columns"]
     dataset_hash = input_dataset_sha256(rows)
     validate_feature_cutoffs(rows)
     cutoff = pd.Timestamp(training_cutoff)
     if cutoff.tzinfo is None:
         raise ValueError("training cutoff must be timezone aware")
-    chosen = rows.loc[
+    eligible_raw = rows.loc[
         rows["target"].eq(target) & _time(rows["weekend_complete_at"]).lt(cutoff)
     ].copy()
-    chosen = _complete_events(chosen)
-    if chosen["event_id"].nunique() < min_train_events:
+    chosen = _trainable_events(eligible_raw, allow_partial=recipe["allow_partial_training"])
+    if chosen["event_id"].nunique() < recipe["min_train_events"]:
         raise ValueError("insufficient complete prior events")
     validate_training_rows(chosen, cutoff)
-    oof = _oof_for_calibration(
-        chosen, target, iterations=iterations, min_train_events=min_train_events, seed=seed
+    # Build OOF calibration from the unfiltered eligible history so complete
+    # development events are scored on their original full pre-session rosters.
+    oof = _oof_for_calibration(eligible_raw, target, recipe=recipe)
+    cal, oof_events = _calibration_from_prior_oof(oof, cutoff)
+    baseline_name, baseline_cal, baseline_candidates = _select_baseline(
+        eligible_raw, target, n_samples=20_000, seed=seed, feature_columns=features
     )
-    temp, oof_events = _temp_from_prior_oof(oof, cutoff)
-    baseline_name, baseline_temp, baseline_candidates = _select_baseline(
-        chosen, target, n_samples=20_000, seed=seed
+    model = fit_ranker(
+        chosen,
+        feature_columns=features,
+        iterations=recipe["iterations"],
+        depth=recipe["depth"],
+        learning_rate=recipe["learning_rate"],
+        l2_leaf_reg=recipe["l2_leaf_reg"],
+        random_seed=recipe["random_seed"],
     )
-    model = fit_ranker(chosen, iterations=iterations, random_seed=seed)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     model_path = directory / f"{target}.cbm"
@@ -856,26 +1080,28 @@ def fit_final_model(
         "training_event_ids": sorted(chosen["event_id"].unique().tolist()),
         "training_row_count": len(chosen),
         "feature_provenance": sorted(chosen["feature_provenance"].unique().tolist()),
-        "feature_columns": list(NUMERIC_FEATURES),
+        "feature_columns": list(features),
         "reference_medians": medians,
-        "ranking_objective": "PairLogit",
-        "iterations": iterations,
-        "random_seed": seed,
-        "training_config": {
-            "iterations": iterations,
-            "random_seed": seed,
-            "ranking_objective": "PairLogit",
-            "feature_columns": list(NUMERIC_FEATURES),
-            "min_train_events": min_train_events,
-        },
-        "temperature": temp,
-        "temperature_bounds": [0.25, 4.0],
+        "ranking_objective": recipe["ranking_objective"],
+        "iterations": recipe["iterations"],
+        "depth": recipe["depth"],
+        "learning_rate": recipe["learning_rate"],
+        "l2_leaf_reg": recipe["l2_leaf_reg"],
+        "random_seed": recipe["random_seed"],
+        "training_config": recipe,
+        "temperature": cal.temperature,
+        "chaos_temperature": cal.chaos_temperature,
+        "chaos_weight": cal.chaos_weight,
+        "calibration_family": "mixture_pl",
+        "temperature_bounds": [0.05, 6.0],
         "calibration_source": "2022-2024 chronological OOF"
         if oof_events
         else "uncalibrated default",
         "calibration_oof_events": oof_events,
         "baseline_name": baseline_name,
-        "baseline_temperature": baseline_temp,
+        "baseline_temperature": baseline_cal.temperature,
+        "baseline_chaos_temperature": baseline_cal.chaos_temperature,
+        "baseline_chaos_weight": baseline_cal.chaos_weight,
         "baseline_development_candidates": baseline_candidates,
         "sha256": digest,
     }
@@ -883,4 +1109,12 @@ def fit_final_model(
     metadata_path.write_text(
         json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
-    return TrainedArtifact(model_path, metadata_path, temp, version, model)
+    return TrainedArtifact(
+        model_path,
+        metadata_path,
+        cal.temperature,
+        version,
+        model,
+        chaos_temperature=cal.chaos_temperature,
+        chaos_weight=cal.chaos_weight,
+    )

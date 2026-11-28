@@ -424,3 +424,83 @@ def test_catboost_missing_pattern_needs_its_own_paired_2025_promotion():
         ]
     }
     assert validated_patterns(report, "catboost") == [["missing-telemetry"]]
+
+
+def test_tick_refreshes_stale_calendar_daily_outside_weekend_windows(tmp_path, monkeypatch, capsys):
+    from f1forecast import cli
+
+    now = datetime.now(UTC)
+    future_q = now + timedelta(days=20)
+    future_r = now + timedelta(days=21)
+    season = now.year
+    event = _event()
+    event["id"] = f"{season}-01"
+    event["season"] = season
+    event["sessions"] = [
+        {
+            "id": f"{season}-01-FP1",
+            "kind": "FP1",
+            "start": future_q - timedelta(days=1),
+            "end": future_q - timedelta(days=1, hours=-1),
+        },
+        {"id": f"{season}-01-Q", "kind": "Q", "start": future_q, "end": future_q + timedelta(hours=1)},
+        {"id": f"{season}-01-R", "kind": "R", "start": future_r, "end": future_r + timedelta(hours=2)},
+    ]
+    event["targets"][0]["session_id"] = f"{season}-01-Q"
+    event["targets"][0]["cutoff_at"] = future_q - timedelta(minutes=30)
+    event["targets"][1]["session_id"] = f"{season}-01-R"
+    event["targets"][1]["cutoff_at"] = future_r - timedelta(minutes=30)
+
+    site_dir = tmp_path / "site-data"
+    archive_dir = tmp_path / "archive"
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"schema_version":"1.0","models":[]}', encoding="utf-8")
+
+    fresh_site = _site()
+    fresh_site.generated_at = now - timedelta(hours=2)
+    fresh_site.events = [Event.model_validate(event)]
+    publish_site(fresh_site, site_dir)
+
+    sync_calls = []
+
+    from pathlib import Path
+
+    def fake_sync(year, root, cache, *, refresh=False):
+        sync_calls.append((year, refresh))
+        cache_dir = Path(cache)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / f"{year}_0.json").write_text("{}", encoding="utf-8")
+        return SiteData.model_validate_json((Path(root) / "site.json").read_text(encoding="utf-8"))
+
+    monkeypatch.setattr("f1forecast.calendar.sync_calendar", fake_sync)
+    monkeypatch.setattr(
+        "f1forecast.operations.run_tick",
+        lambda *_args, **_kwargs: pytest.fail("run_tick should not run outside weekend windows"),
+    )
+
+    argv = [
+        "tick",
+        "--site-data",
+        str(site_dir),
+        "--archive",
+        str(archive_dir),
+        "--registry",
+        str(registry),
+        "--refresh-calendar",
+    ]
+    assert cli.main(argv) == 0
+    assert sync_calls == []
+    assert json.loads(capsys.readouterr().out)["status"] == "idle"
+
+    stale_site = fresh_site.model_copy(update={"generated_at": now - timedelta(hours=25)})
+    (site_dir / "site.json").write_text(stale_site.model_dump_json(), encoding="utf-8")
+    assert cli.main(argv) == 0
+    assert sync_calls == [(season, True)]
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "idle"
+    assert payload["calendar_refreshed"] is True
+
+    # Immediate repeat tick stays idle because the refreshed calendar cache is now <24h old.
+    assert cli.main(argv) == 0
+    assert sync_calls == [(season, True)]
+    assert json.loads(capsys.readouterr().out)["status"] == "idle"

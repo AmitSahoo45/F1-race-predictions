@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculateEventScores, deriveForecastState, formatFrequency, formatLapTime, formatProbability, readComparison, writeComparison } from './forecast';
+import { calculateEventScores, deriveCalendarStatus, deriveForecastState, formatFrequency, formatLapTime, formatProbability, readComparison, writeComparison } from './forecast';
 
 describe('forecast lifecycle', () => {
   const now = Date.parse('2026-09-26T10:00:00Z');
@@ -35,6 +35,69 @@ describe('forecast lifecycle', () => {
   it('labels synthetic demonstration artifacts without implying a historical backtest', () => {
     expect(deriveForecastState({ state: 'reconstructed', cutoff_at: cutoff, reason: null }, false, now, 'demonstration').label)
       .toBe('Demonstration');
+  });
+});
+
+describe('clock-aware calendar status', () => {
+  const qualCutoff = '2026-11-28T17:30:00Z';
+  const qualStart = '2026-11-28T18:00:00Z';
+  const raceCutoff = '2026-11-29T15:30:00Z';
+  const raceStart = '2026-11-29T16:00:00Z';
+
+  it('transitions scheduled weekends to Not issued once all target cutoffs pass', () => {
+    const targets = [
+      { target: 'qualifying' as const, state: 'scheduled', cutoff_at: qualCutoff, sessionStart: qualStart, hasActuals: false },
+      { target: 'race' as const, state: 'scheduled', cutoff_at: raceCutoff, sessionStart: raceStart, hasActuals: false },
+    ];
+    expect(deriveCalendarStatus(targets, null, null)).toBe('Scheduled');
+    expect(deriveCalendarStatus(targets, null, Date.parse('2026-11-28T17:00:00Z'))).toBe('Scheduled');
+    expect(deriveCalendarStatus(targets, null, Date.parse('2026-11-28T18:05:00Z'))).toBe('Scheduled');
+    expect(deriveCalendarStatus(targets, null, Date.parse('2026-11-29T15:31:00Z'))).toBe('Not issued');
+  });
+
+  it('progresses issued forecasts from Issued to Awaiting result to Issued · P1', () => {
+    const issuedPending = [
+      { target: 'qualifying' as const, state: 'issued', cutoff_at: qualCutoff, sessionStart: qualStart, forecastKind: 'issued', hasActuals: false },
+      { target: 'race' as const, state: 'scheduled', cutoff_at: raceCutoff, sessionStart: raceStart, hasActuals: false },
+    ];
+    expect(deriveCalendarStatus(issuedPending, null, null)).toBe('Issued');
+    expect(deriveCalendarStatus(issuedPending, null, Date.parse('2026-11-28T17:45:00Z'))).toBe('Issued');
+    expect(deriveCalendarStatus(issuedPending, null, Date.parse('2026-11-28T18:05:00Z'))).toBe('Awaiting result');
+
+    const qualDoneRaceIssued = [
+      { target: 'qualifying' as const, state: 'issued', cutoff_at: qualCutoff, sessionStart: qualStart, forecastKind: 'issued', hasActuals: true },
+      { target: 'race' as const, state: 'issued', cutoff_at: raceCutoff, sessionStart: raceStart, forecastKind: 'issued', hasActuals: false },
+    ];
+    expect(deriveCalendarStatus(qualDoneRaceIssued, 'VER', Date.parse('2026-11-29T15:45:00Z'))).toBe('Issued');
+    expect(deriveCalendarStatus(qualDoneRaceIssued, 'VER', Date.parse('2026-11-29T16:15:00Z'))).toBe('Awaiting result');
+
+    const reconciled = [
+      { target: 'qualifying' as const, state: 'issued', cutoff_at: qualCutoff, sessionStart: qualStart, forecastKind: 'issued', hasActuals: true },
+      { target: 'race' as const, state: 'issued', cutoff_at: raceCutoff, sessionStart: raceStart, forecastKind: 'issued', hasActuals: true },
+    ];
+    expect(deriveCalendarStatus(reconciled, 'VER', Date.parse('2026-11-29T19:00:00Z'))).toBe('Issued · P1 VER');
+    expect(deriveCalendarStatus(reconciled, null, Date.parse('2026-11-29T19:00:00Z'))).toBe('Reconciled');
+  });
+
+  it('keeps reconstructed, unavailable, demonstration and empty weekends distinct', () => {
+    const reconstructed = [
+      { target: 'qualifying' as const, state: 'reconstructed', cutoff_at: qualCutoff, forecastKind: 'reconstructed', hasActuals: true },
+      { target: 'race' as const, state: 'unavailable', cutoff_at: raceCutoff, hasActuals: true },
+    ];
+    const unavailable = [
+      { target: 'qualifying' as const, state: 'unavailable', cutoff_at: qualCutoff, hasActuals: true },
+      { target: 'race' as const, state: 'unavailable', cutoff_at: raceCutoff, hasActuals: true },
+    ];
+    const demonstration = [
+      { target: 'qualifying' as const, state: 'reconstructed', cutoff_at: qualCutoff, forecastKind: 'demonstration', hasActuals: false },
+      { target: 'race' as const, state: 'unavailable', cutoff_at: raceCutoff, hasActuals: false },
+    ];
+    expect(deriveCalendarStatus(reconstructed, 'VER', Date.parse('2026-12-01T00:00:00Z'))).toBe('Reconstructed · P1 VER');
+    expect(deriveCalendarStatus(reconstructed, null, Date.parse('2026-12-01T00:00:00Z'))).toBe('Reconstructed');
+    expect(deriveCalendarStatus(unavailable, 'VER', Date.parse('2026-12-01T00:00:00Z'))).toBe('Not issued · P1 VER');
+    expect(deriveCalendarStatus(unavailable, null, Date.parse('2026-12-01T00:00:00Z'))).toBe('Not issued');
+    expect(deriveCalendarStatus(demonstration, null, null)).toBe('Demonstration');
+    expect(deriveCalendarStatus([], null, null)).toBe('Explore');
   });
 });
 
@@ -110,6 +173,21 @@ describe('complete event reconciliation', () => {
       { driver_id: 'a', position: 1, status: 'classified' },
       { driver_id: 'b', position: 3, status: 'DNS' },
       { driver_id: 'c', position: 2, status: 'classified' },
+    ])).toBeNull();
+    expect(calculateEventScores(predictions, [
+      { driver_id: 'a', position: 1, status: 'Finished' },
+      { driver_id: 'b', position: 3, status: 'Disqualified' },
+      { driver_id: 'c', position: 2, status: 'Finished' },
+    ])).toBeNull();
+    expect(calculateEventScores(predictions, [
+      { driver_id: 'a', position: 1, status: 'Finished' },
+      { driver_id: 'b', position: 3, status: 'Did not start' },
+      { driver_id: 'c', position: 2, status: 'Finished' },
+    ])).toBeNull();
+    expect(calculateEventScores(predictions, [
+      { driver_id: 'a', position: 1, status: 'Finished' },
+      { driver_id: 'b', position: 3, status: 'Withdrew' },
+      { driver_id: 'c', position: 2, status: 'Finished' },
     ])).toBeNull();
   });
 });

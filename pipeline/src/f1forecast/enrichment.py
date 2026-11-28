@@ -17,7 +17,13 @@ from .bulk_backfill import _save_report
 from .bulk_provider import COMMITS, TracingInsightsProvider, restore_source_stints
 from .coverage import _latest_manifests
 from .job_control import JobControl, WorkStopped
-from .lap_summaries import LAP_SUMMARY_FIELDS, LAP_SUMMARY_SEMANTICS, summarize_laps
+from .lap_summaries import (
+    LAP_SUMMARY_FIELDS,
+    LAP_SUMMARY_SEMANTICS,
+    QUALIFYING_SUMMARY_FIELDS,
+    summarize_laps,
+    summarize_qualifying_results,
+)
 from .providers import FastF1Provider, JolpicaProvider, SourceValidationError
 
 
@@ -141,6 +147,23 @@ def run_enrichment(
                 )
                 summary = summary.copy()
                 summary[list(LAP_SUMMARY_FIELDS)] = metrics
+                updated_fields = list(LAP_SUMMARY_FIELDS)
+                session_type = manifest.get("session_type") or str(session_id).rsplit("-", 1)[-1]
+                if session_type == "Q" and "results" in tables:
+                    q_details = summarize_qualifying_results(tables["results"])
+                    q_metrics = pd.DataFrame(
+                        [
+                            q_details.get(
+                                str(code),
+                                {field: float("nan") for field in QUALIFYING_SUMMARY_FIELDS},
+                            )
+                            for code in summary["driver_code"]
+                        ],
+                        index=summary.index,
+                        columns=pd.Index(QUALIFYING_SUMMARY_FIELDS),
+                    )
+                    summary[list(QUALIFYING_SUMMARY_FIELDS)] = q_metrics
+                    updated_fields.extend(QUALIFYING_SUMMARY_FIELDS)
                 stamp = now()
                 if stamp.tzinfo is None:
                     raise ValueError("enrichment time must be timezone-aware")
@@ -161,7 +184,7 @@ def run_enrichment(
                         "lap_summary_semantics": LAP_SUMMARY_SEMANTICS,
                         "parent_snapshot_id": old_id,
                         "retrieved_at": stamp.isoformat(),
-                        "summary_fields_updated": list(LAP_SUMMARY_FIELDS),
+                        "summary_fields_updated": updated_fields,
                         "summary_availability_preserved": True,
                         **evidence,
                     },

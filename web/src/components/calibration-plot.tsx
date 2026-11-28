@@ -1,7 +1,7 @@
 import { scaleLinear } from 'd3-scale';
 import type { CalibrationBin } from '@/generated/site-data';
 
-const marks = { win: '#d8ff4c', podium: '#ad8aff', top10: '#63c7c0' };
+const marks = { win: 'var(--trace-a)', podium: 'var(--trace-b)', top10: 'var(--trace-c)' };
 
 export function CalibrationPlot({ season, target, bins }: { season: number; target: string; bins: CalibrationBin[] }) {
   const x = scaleLinear().domain([0, 1]).range([48, 398]);

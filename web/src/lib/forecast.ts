@@ -1,5 +1,13 @@
 export type LifecycleTarget = { state: string; cutoff_at: string; reason?: string | null };
 export type LifecycleView = { label: string; detail: string; tone: 'neutral' | 'accent' | 'warning' };
+export type CalendarTargetSummary = {
+  target: 'qualifying' | 'race';
+  state: string;
+  cutoff_at: string;
+  sessionStart?: string;
+  forecastKind?: string;
+  hasActuals: boolean;
+};
 
 export function deriveForecastState(target: LifecycleTarget, hasResult: boolean, now: number, kind?: string, sessionStart?: string): LifecycleView {
   if (kind === 'demonstration') {
@@ -21,6 +29,38 @@ export function deriveForecastState(target: LifecycleTarget, hasResult: boolean,
     return { label: 'Not issued', detail: 'The forecast cutoff passed without a published forecast.', tone: 'warning' };
   }
   return { label: 'Scheduled', detail: `Forecast cutoff in ${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`, tone: 'neutral' };
+}
+
+export function deriveCalendarStatus(
+  targets: CalendarTargetSummary[],
+  winnerCode: string | null,
+  now: number | null,
+): string {
+  if (!targets.length) return winnerCode ? `P1 ${winnerCode}` : 'Explore';
+  const views = targets.map((item) => {
+    const effectiveNow = now ?? Date.parse(item.cutoff_at) - 60_000;
+    return {
+      item,
+      view: deriveForecastState(
+        { state: item.state, cutoff_at: item.cutoff_at },
+        item.hasActuals,
+        effectiveNow,
+        item.forecastKind,
+        item.sessionStart,
+      ),
+    };
+  });
+  if (views.some((entry) => entry.view.label === 'Demonstration')) return 'Demonstration';
+  if (views.some((entry) => entry.item.state === 'issued')) {
+    if (views.some((entry) => entry.view.label === 'Issued')) return 'Issued';
+    if (views.some((entry) => entry.view.label === 'Awaiting result')) return 'Awaiting result';
+    return winnerCode ? `Issued · P1 ${winnerCode}` : 'Reconciled';
+  }
+  if (views.some((entry) => entry.view.label === 'Scheduled')) return 'Scheduled';
+  if (views.some((entry) => entry.view.label === 'Reconstructed')) {
+    return winnerCode ? `Reconstructed · P1 ${winnerCode}` : 'Reconstructed';
+  }
+  return winnerCode ? `Not issued · P1 ${winnerCode}` : 'Not issued';
 }
 
 export function formatProbability(probability: number): string {
@@ -62,12 +102,17 @@ export type ScorePrediction = { driver_id: string; expected_position: number; wi
 export type ScoreActual = { driver_id: string; position?: number | null; status: string };
 export type EventScores = { count: number; positionMae: number; winBrier: number; podiumBrier: number; top10Brier: number };
 
+const INVALID_STATUS_TOKENS = ['DNS', 'DID NOT START', 'DNQ', 'DID NOT QUALIFY', 'DSQ', 'DISQUAL', 'WITHDREW'];
+
 export function calculateEventScores(predictions: ScorePrediction[], actuals: ScoreActual[]): EventScores | null {
   const count = predictions.length;
   if (!count || actuals.length !== count) return null;
   const results = new Map(actuals.map((actual) => [actual.driver_id, actual]));
   if (results.size !== count || new Set(predictions.map((item) => item.driver_id)).size !== count) return null;
-  if (actuals.some((actual) => ['DNS', 'DNQ', 'DSQ'].includes(actual.status.toUpperCase()))) return null;
+  if (actuals.some((actual) => {
+    const status = actual.status.toUpperCase();
+    return INVALID_STATUS_TOKENS.some((token) => status.includes(token));
+  })) return null;
   const positions = predictions.map((prediction) => results.get(prediction.driver_id)?.position);
   if (positions.some((position) => typeof position !== 'number' || !Number.isInteger(position) || position < 1 || position > count)) return null;
   if (new Set(positions).size !== count) return null;

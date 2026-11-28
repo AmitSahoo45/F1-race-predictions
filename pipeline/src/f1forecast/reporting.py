@@ -90,6 +90,6 @@ def publish_evaluation(report_paths: list[str], site_dir: str | Path) -> Evaluat
     (root / "evaluation-reports").mkdir(exist_ok=True)
     for report in reports:
         (root / "evaluation-reports" / f"{report['target']}.json").write_text(
-            json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+            json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8"
         )
     return evidence

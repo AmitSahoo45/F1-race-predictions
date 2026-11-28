@@ -7,7 +7,7 @@ export function CircuitArtwork({ outline, circuit, variant = 'hero', loading = f
   const source = `${outline.sourceSeason} ${outline.sourceName}`;
   const label = outline.sourceKind === 'demonstration' ? 'DEMONSTRATION' : outline.historical ? 'REFERENCE OUTLINE' : 'POSITION DATA';
   return <figure className={`circuit-art circuit-${variant}`} data-circuit={outline.circuit} data-source-event={outline.sourceEventId}>
-    <svg viewBox="0 0 800 570" role="img" aria-label={`${circuit} circuit outline from ${source}${outline.historical ? ' (historical reference)' : ''}${outline.sourceKind === 'demonstration' ? ' (demonstration)' : ''}`} preserveAspectRatio="xMidYMid meet">
+    <svg viewBox="0 0 800 570" width="800" height="570" role="img" aria-label={`${circuit} circuit outline from ${source}${outline.historical ? ' (historical reference)' : ''}${outline.sourceKind === 'demonstration' ? ' (demonstration)' : ''}`} preserveAspectRatio="xMidYMid meet">
       <path className="circuit-shadow" d={outline.path} fill="none" strokeWidth="26" strokeLinejoin="round" />
       <path className="circuit-main" d={outline.path} fill="none" strokeWidth="3" strokeLinejoin="round" />
     </svg>

@@ -18,6 +18,13 @@ def canonical_json(value: dict) -> bytes:
     ).encode("utf-8")
 
 
+def _compact_json(value: dict) -> bytes:
+    return (
+        json.dumps(value, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False)
+        + "\n"
+    ).encode("utf-8")
+
+
 def atomic_write(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}-{uuid4().hex}.tmp")
@@ -116,7 +123,7 @@ def publish_site(site: SiteData, directory: str | Path) -> None:
             k: v for k, v in payload.items() if k != "generated_at"
         }:
             return
-    atomic_write(destination, canonical_json(payload))
+    atomic_write(destination, _compact_json(payload))
 
 
 def publish_telemetry(telemetry: EventTelemetry, directory: str | Path) -> Path:

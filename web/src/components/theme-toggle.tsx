@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react';
 export function ThemeToggle() {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   useEffect(() => {
-    const saved = localStorage.getItem('apex-theme');
+    const active = document.documentElement.dataset.theme;
+    const saved = active === 'light' || active === 'dark' ? active : localStorage.getItem('apex-theme');
     if (saved === 'light') {
       document.documentElement.dataset.theme = 'light';
       setTheme('light');

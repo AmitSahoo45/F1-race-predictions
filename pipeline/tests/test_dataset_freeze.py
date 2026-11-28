@@ -76,7 +76,7 @@ def test_freeze_reads_once_and_records_verified_artifacts_from_that_exact_frame(
     assert manifest["target_events"] == {"qualifying": 1, "race": 1}
     assert manifest["input_dataset_sha256"] == input_dataset_sha256(training)
     assert manifest["validation"]["event_groups"] == {"qualifying": 1, "race": 1}
-    assert manifest["feature_semantics"]["stints"] == "source-stints-compound-fractions-v1"
+    assert manifest["feature_semantics"]["stints"] == "source-stints-clean-pace-v2"
     assert datetime.fromisoformat(manifest["generated_at"]).tzinfo == UTC
     for filename in ("history.parquet", "training.parquet"):
         assert manifest["files"][filename]["sha256"] == sha256(

@@ -40,7 +40,7 @@ def reconstruction_unavailable_reason(record: dict) -> str | None:
 
 
 def historical_model_choice(record: dict, report: dict) -> str | None:
-    """Mirror live selection: the learned fold where its exact case passed, else the baseline."""
+    """Mirror live selection: the learned fold where a validated pattern covers its case, else the baseline."""
     pattern = record.get("missing_pattern") or []
     if (
         report.get("promotion_passed")
@@ -143,6 +143,7 @@ def publish_history(
     years: list[int],
     now: datetime | None = None,
     use_catalog: bool = True,
+    offline: bool = False,
 ) -> SiteData:
     """Replace example data with real schedules, observed analysis and held-out folds."""
     from .analysis_export import export_analysis
@@ -166,7 +167,10 @@ def publish_history(
         else None
     )
     verify_archive(root / "forecasts")
-    provider = JolpicaProvider(Path(archive_dir) / "jolpica-cache")
+    provider = JolpicaProvider(
+        Path(archive_dir) / "jolpica-cache",
+        cache_ttl_s=float("inf") if offline else 3600,
+    )
     events, forecasts, analyses, telemetry = [], [], [], []
     for year in sorted(set(years)):
         for race in provider.fetch_races(year):

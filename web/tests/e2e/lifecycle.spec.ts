@@ -84,6 +84,8 @@ test('synthetic public traces switch speed, throttle and brake with an accessibl
   await expect(page.getByRole('img', { name: /throttle traces/ })).toBeVisible();
   await page.getByRole('button', { name: 'Brake', exact: true }).click();
   await expect(page.getByRole('img', { name: /brake traces/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Delta', exact: true }).click();
+  await expect(page.getByRole('img', { name: /delta traces/ })).toBeVisible();
   await page.getByText('View telemetry data table').click();
   await expect(page.getByRole('table', { name: 'Selected public speed, throttle and braking samples' })).toBeVisible();
   await audit(page);

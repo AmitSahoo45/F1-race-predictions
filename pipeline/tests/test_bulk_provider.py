@@ -106,7 +106,12 @@ class _Jolpica:
         ]
 
 
-def _fixture_transport(*, rate_limit_first: bool = False, missing_weather: bool = False):
+def _fixture_transport(
+    *,
+    rate_limit_first: bool = False,
+    missing_weather: bool = False,
+    laps_payload: dict | None = None,
+):
     requested = []
     first = True
 
@@ -118,7 +123,7 @@ def _fixture_transport(*, rate_limit_first: bool = False, missing_weather: bool 
             return httpx.Response(429, headers={"Retry-After": "2"})
         name = request.url.path.rsplit("/", 1)[-1]
         if name == "session_laptimes.json":
-            payload = _laps()
+            payload = laps_payload if laps_payload is not None else _laps()
         elif name == "weather.json" and not missing_weather:
             payload = {"wAT": [22.0, 24.0], "wTT": [31.0, 33.0]}
         elif name == "drivers.json":
@@ -357,3 +362,25 @@ def test_source_stint_restoration_reports_absent_source_field():
     archived = TracingInsightsProvider._laps(payload)
     del payload["stint"]
     assert restore_source_stints(archived, payload) is None
+
+
+def test_bulk_session_end_pairs_each_lap_start_with_its_own_duration():
+    payload = _laps()
+    payload["lSD"] = [
+        "2022-03-19T15:10:00",  # Mid-session red flag
+        "2022-03-19T16:05:00",  # Late lap extending past scheduled 16:00Z end
+        "2022-03-19T15:11:00",
+        "2022-03-19T16:06:10",  # Missing LapTime falls back to its own start
+    ]
+    payload["time"] = [2700.0, 90.0, 92.0, "None"]
+    transport, _ = _fixture_transport(laps_payload=payload)
+    raw = _provider(transport).fetch_session(2022, 1, "Q")
+    # Must be 16:05:00 + 90s = 16:06:30Z, NOT 16:06:10 + 45m = 16:51:10Z.
+    assert raw.session_end == pd.Timestamp("2022-03-19T16:06:30Z")
+
+    # When the latest lap has no duration and starts after all completed laps,
+    # its own LapStartDate still sets session_end (without adding the 45m lap).
+    payload_nat_latest = {**payload, "lSD": [*payload["lSD"][:-1], "2022-03-19T16:06:45"]}
+    transport_nat, _ = _fixture_transport(laps_payload=payload_nat_latest)
+    raw_nat = _provider(transport_nat).fetch_session(2022, 1, "Q")
+    assert raw_nat.session_end == pd.Timestamp("2022-03-19T16:06:45Z")

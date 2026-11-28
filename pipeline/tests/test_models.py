@@ -9,8 +9,13 @@ import pytest
 from f1forecast.datasets import prepare_training_data
 from f1forecast.evaluation import evaluate_event, promotion_decision
 from f1forecast.features import NUMERIC_FEATURES, missing_feature_groups
-from f1forecast.modeling import fit_ranker, score_explanations
-from f1forecast.probabilities import fit_temperature, normalized_order_nll, sample_orders
+from f1forecast.modeling import feature_columns_for_target, fit_ranker, score_explanations
+from f1forecast.probabilities import (
+    fit_calibration,
+    fit_temperature,
+    normalized_order_nll,
+    sample_orders,
+)
 from f1forecast.training import (
     attach_results,
     fit_final_model,
@@ -76,6 +81,79 @@ def test_normalized_full_order_loss_matches_direct_likelihood():
     assert normalized_order_nll(scores, [1, 2, 3], 1.0) == pytest.approx(
         -math.log(probability) / math.log(6)
     )
+
+
+def test_mixture_pl_samples_and_exact_nll_are_coherent_and_reproducible():
+    scores = np.array([2.0, 1.0, -1.0])
+    a = sample_orders(
+        ["a", "b", "c"], scores, temperature=0.5, chaos_temperature=2.0, chaos_weight=0.4, seed=19
+    )
+    b = sample_orders(
+        ["a", "b", "c"], scores, temperature=0.5, chaos_temperature=2.0, chaos_weight=0.4, seed=19
+    )
+    assert np.array_equal(a.position_probabilities, b.position_probabilities)
+    assert np.allclose(a.position_probabilities.sum(axis=1), 1)
+    assert np.allclose(a.position_probabilities.sum(axis=0), 1)
+    assert np.all(
+        (a.win_probabilities <= a.podium_probabilities)
+        & (a.podium_probabilities <= a.top_ten_probabilities)
+    )
+    lf = math.log(6)
+    p1 = math.exp(-normalized_order_nll(scores, [1, 2, 3], 0.5) * lf)
+    p2 = math.exp(-normalized_order_nll(scores, [1, 2, 3], 2.0) * lf)
+    expected = -math.log(0.6 * p1 + 0.4 * p2) / lf
+    assert normalized_order_nll(
+        scores, [1, 2, 3], 0.5, chaos_temperature=2.0, chaos_weight=0.4
+    ) == pytest.approx(expected)
+
+
+def test_fit_calibration_respects_cutoff_and_recovers_mixture_on_bimodal_oof():
+    rows = []
+    # Mix clean predictable events and chaotic upset events across 12 OOF weekends.
+    for idx in range(1, 13):
+        chaotic = idx % 3 == 0
+        order = [3, 2, 1, 4] if chaotic else [1, 2, 3, 4]
+        for drv, score, pos in zip(("a", "b", "c", "d"), (3.0, 2.0, 1.0, 0.0), order, strict=True):
+            rows.append(
+                {
+                    "event_id": f"2024-{idx:02d}",
+                    "event_end": f"2024-{idx:02d}-01T00:00:00Z",
+                    "driver_id": drv,
+                    "score": score,
+                    "position": pos,
+                    "prediction_provenance": "chronological_oof",
+                    "feature_provenance": "reconstructed",
+                }
+            )
+    frame = pd.DataFrame(rows)
+    cal = fit_calibration(frame, training_cutoff="2025-01-01T00:00:00Z")
+    assert cal.temperature > 0
+    assert cal.chaos_weight > 0 and cal.chaos_temperature is not None
+    assert cal.chaos_temperature > cal.temperature
+    with pytest.raises(ValueError, match="cutoff"):
+        fit_calibration(frame, training_cutoff="2024-06-01T00:00:00Z")
+
+
+def test_partial_field_training_recovers_classified_starters_without_fabricating_dns():
+    from f1forecast.training import _trainable_events
+
+    rows = []
+    for pos in range(1, 13):
+        rows.append(
+            {
+                "event_id": "2024-01",
+                "driver_id": f"d{pos:02d}",
+                "position": None if pos == 12 else (pos if pos < 5 else pos + 1),
+                "status": "Did not start" if pos == 12 else "Finished",
+                "weekend_complete_at": "2024-03-03T16:00:00Z",
+                "unexpected_actual_entrants": (),
+            }
+        )
+    trained = _trainable_events(pd.DataFrame(rows), allow_partial=True)
+    assert len(trained) == 11
+    assert "d12" not in set(trained["driver_id"])
+    assert set(trained["position"]) == set(range(1, 12))
+    assert _trainable_events(pd.DataFrame(rows), allow_partial=False).empty
 
 
 def test_temperature_fit_rejects_future_calibration_events():
@@ -515,7 +593,11 @@ def test_walk_forward_keeps_2025_locked_and_reports_2026_separately(tmp_path, mo
     assert json.loads(json.dumps(report))["events"]  # Exportable without custom encoders.
     assert report["periods"]["locked_2025"]["learned"]["evaluated_events"] == 1
     assert report["input_dataset_sha256"] == input_dataset_sha256(frame)
-    pattern = missing_feature_groups(frame.loc[frame["season"].eq(2025)], "qualifying")
+    pattern = missing_feature_groups(
+        frame.loc[frame["season"].eq(2025)],
+        "qualifying",
+        feature_columns=feature_columns_for_target("qualifying"),
+    )
     assert locked["missing_pattern"] == pattern
     evidence = next(item for item in report["missing_case_evidence"] if item["pattern"] == pattern)
     assert evidence["baseline_evaluated_event_count"] == 6

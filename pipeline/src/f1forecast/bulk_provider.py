@@ -422,11 +422,16 @@ class TracingInsightsProvider:
                     driver, trace, evidence = future.result()
                     telemetry[driver] = trace
                     source_files.append(evidence)
-        last_lap = laps["LapStartDate"].max()
-        longest_lap = laps["LapTime"].max()
         end = session_start + (source_session.end - source_session.start)
-        if pd.notna(last_lap):
-            end = max(end, last_lap + longest_lap if pd.notna(longest_lap) else last_lap)
+        starts = cast(pd.Series, pd.to_datetime(laps["LapStartDate"], utc=True, errors="coerce"))
+        durations = cast(pd.Series, pd.to_timedelta(laps["LapTime"], errors="coerce"))
+        if bool(starts.notna().any()):
+            # Pair each lap's own start with its own duration so a mid-session red-flag
+            # lap cannot shift session_end after the final lap started.
+            per_lap_end = (starts + durations).fillna(starts)
+            last_end = pd.Timestamp(per_lap_end.max())
+            if isinstance(last_end, pd.Timestamp) and not bool(pd.isna(last_end)):
+                end = max(end, last_end)
         if end >= now:
             raise ValueError("bulk session has a future observed end")
         source_files.sort(key=lambda item: str(item["url"]))

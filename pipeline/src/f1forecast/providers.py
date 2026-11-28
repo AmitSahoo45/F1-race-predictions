@@ -202,10 +202,19 @@ class FastF1Provider:
         )
         staged.replace(budget)
 
+    @staticmethod
+    def _provider_session_name(year: int, session_type: str) -> str:
+        """FastF1 named 2023 sprint qualifying 'Sprint Shootout' (SS)."""
+        normalized = session_type.upper()
+        if year == 2023 and normalized == "SQ":
+            return "SS"
+        return normalized
+
     def _load_session(self, year: int, event: str | int, session_type: str) -> Session:
+        provider_session = self._provider_session_name(year, session_type)
         for attempt in range(2):
             try:
-                session = fastf1.get_session(year, event, session_type)
+                session = fastf1.get_session(year, event, provider_session)
                 session.load(laps=True, telemetry=True, weather=True)
                 return session
             except RateLimitExceededError:
@@ -288,7 +297,8 @@ class FastF1Provider:
         if year not in self._schedules:
             self._schedules[year] = fastf1.get_event_schedule(year, backend="fastf1")
         metadata = self._schedules[year].get_event_by_round(event)
-        value = pd.Timestamp(metadata.get_session_date(session_type, utc=True))
+        provider_session = self._provider_session_name(year, session_type)
+        value = pd.Timestamp(metadata.get_session_date(provider_session, utc=True))
         if not isinstance(value, pd.Timestamp):
             raise SourceValidationError("FastF1 UTC event schedule has no session date")
         start = value.tz_localize("UTC") if value.tzinfo is None else value.tz_convert("UTC")
@@ -328,15 +338,14 @@ class FastF1Provider:
             and isinstance(lap_times, pd.Series)
             and bool(lap_start_dates.notna().any())
         ):
-            last = pd.Timestamp(pd.to_datetime(lap_start_dates, utc=True).max())
-            durations = pd.to_timedelta(lap_times, errors="coerce")
-            longest = cast(pd.Series, durations).max()
-            if isinstance(last, pd.Timestamp):
-                end = (
-                    max(start, last + longest)
-                    if isinstance(longest, pd.Timedelta)
-                    else max(start, last)
-                )
+            starts = cast(pd.Series, pd.to_datetime(lap_start_dates, utc=True, errors="coerce"))
+            durations = cast(pd.Series, pd.to_timedelta(lap_times, errors="coerce"))
+            # Pair each lap's own start with its own duration so a mid-session red-flag
+            # lap cannot shift session_end after the final lap started.
+            per_lap_end = (starts + durations).fillna(starts)
+            last_end = pd.Timestamp(per_lap_end.max())
+            if isinstance(last_end, pd.Timestamp) and not bool(pd.isna(last_end)):
+                end = max(start, last_end)
         telemetry: dict[str, pd.DataFrame] = {}
         driver_column = laps.get("Driver")
         for driver in (

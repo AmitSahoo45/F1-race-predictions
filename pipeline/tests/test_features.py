@@ -3,7 +3,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
-from f1forecast.features import NUMERIC_FEATURES, build_feature_rows, missing_feature_groups
+from f1forecast.features import (
+    NUMERIC_FEATURES,
+    STRUCTURAL_QUALIFYING_FEATURES,
+    build_feature_rows,
+    missing_feature_groups,
+)
 
 
 def _row(event: str, session: str, driver: str, start: str, end: str, **overrides):
@@ -246,11 +251,110 @@ def test_missing_pattern_covers_optional_groups_and_excludes_qualifying_only_str
 def test_each_nonstructural_numeric_feature_has_a_missing_pattern():
     full = {name: 1.0 for name in NUMERIC_FEATURES}
     for name in NUMERIC_FEATURES:
-        if name in {"qualifying_position", "qualifying_gap_s"}:
+        if name in STRUCTURAL_QUALIFYING_FEATURES:
             continue
         row = dict(full)
         row[name] = np.nan
         assert missing_feature_groups(pd.DataFrame([row]), "qualifying"), name
+
+
+def test_team_recent_rank_counts_events_not_rows_and_computes_enhanced_features():
+    rows = []
+    # Six prior events for two drivers on team "red" vs two on "blue".
+    # Events 1-5: red dominates (P1, P2); Event 6: red finishes P3, P4.
+    # Event-level last-5 window = events 2..6 (4 dominating + 1 back), NOT 2.5 races.
+    for rnd in range(1, 7):
+        end = f"2024-0{rnd}-02T15:00Z"
+        start = f"2024-0{rnd}-02T13:00Z"
+        order = [("a", "red"), ("b", "red"), ("c", "blue"), ("d", "blue")]
+        if rnd == 6:
+            order = [("c", "blue"), ("d", "blue"), ("a", "red"), ("b", "red")]
+        for pos, (drv, tm) in enumerate(order, 1):
+            rows.append(
+                _row(
+                    f"2024-{rnd:02d}",
+                    "Q",
+                    drv,
+                    start,
+                    end,
+                    team_id=tm,
+                    position=pos,
+                    status="Finished",
+                )
+            )
+            rows.append(
+                _row(
+                    f"2024-{rnd:02d}",
+                    "R",
+                    drv,
+                    start,
+                    end,
+                    team_id=tm,
+                    position=pos,
+                    status="Retired" if (rnd == 6 and drv == "a") else "Finished",
+                )
+            )
+    rows.extend(
+        [
+            _row(
+                "2025-02",
+                "FP1",
+                "a",
+                "2025-04-12T08:00Z",
+                "2025-04-12T09:00Z",
+                team_id="red",
+                pace_s=95.0,
+                best_pace_s=89.0,
+            ),
+            _row(
+                "2025-02",
+                "FP1",
+                "b",
+                "2025-04-12T08:00Z",
+                "2025-04-12T09:00Z",
+                team_id="red",
+                pace_s=94.0,
+                best_pace_s=90.0,
+            ),
+            _row(
+                "2025-02",
+                "Q",
+                "a",
+                "2025-04-12T09:30Z",
+                "2025-04-12T10:30Z",
+                team_id="red",
+                position=1,
+                qualifying_gap=0.0,
+                qualifying_phase=3.0,
+                qualifying_best_gap_s=0.0,
+            ),
+            _row(
+                "2025-02",
+                "Q",
+                "b",
+                "2025-04-12T09:30Z",
+                "2025-04-12T10:30Z",
+                team_id="red",
+                position=2,
+                qualifying_gap=0.3,
+                qualifying_phase=3.0,
+                qualifying_best_gap_s=0.3,
+            ),
+        ]
+    )
+    targets = _target("race")
+    targets["team_id"] = ["red", "red"]
+    got = build_feature_rows(pd.DataFrame(rows), targets, mode="prospective").set_index("driver_id")
+    # In events 2..5 red team mean rank_fraction = (0 + 1/3)/2 = 1/6; in event 6 = (2/3 + 1)/2 = 5/6.
+    # Event-level mean over last 5 events = (4*(1/6) + 5/6)/5 = 0.3 exactly.
+    assert got.loc["a", "recent_team_qualifying_rank"] == pytest.approx(0.3)
+    assert got.loc["a", "best_practice_pace_gap_s"] == pytest.approx(-0.5)
+    assert got.loc["a", "driver_dnf_rate"] == pytest.approx(1 / 6)
+    assert got.loc["a", "qualifying_phase"] == 3.0
+    assert got.loc["a", "qualifying_rank_fraction"] == pytest.approx(0.0)
+    assert got.loc["b", "qualifying_rank_fraction"] == pytest.approx(1.0)
+    assert got.loc["a", "season_history_count"] == 0
+    assert "season-opener" in missing_feature_groups(got, "race")
 
 
 def test_rookie_does_not_hide_missing_history_for_an_established_driver():
@@ -359,3 +463,98 @@ def test_incomplete_sessions_never_supply_practice_form_or_race_qualifying():
     completed = build_feature_rows(rows, _target("race"), mode="prospective")
     assert completed.set_index("driver_id").loc["a", "qualifying_position"] == 2
     assert "partial-q" in completed.iloc[0]["used_snapshot_ids"]
+
+
+def test_scoped_missing_feature_groups_ignores_unused_features_and_counts():
+    from f1forecast.modeling import feature_columns_for_target
+
+    row = {name: 1.0 for name in NUMERIC_FEATURES}
+    row.update(
+        {
+            "mean_speed": np.nan,
+            "tyre_age": np.nan,
+            "compound_soft_fraction": np.nan,
+            "air_temp": np.nan,
+        }
+    )
+    frame = pd.DataFrame([row])
+    unscoped = missing_feature_groups(frame, "qualifying")
+    assert {
+        "missing-telemetry",
+        "missing-tyre-context",
+        "missing-observed-conditions",
+    }.issubset(unscoped)
+
+    q_features = feature_columns_for_target("qualifying")
+    assert missing_feature_groups(frame, "qualifying", feature_columns=q_features) == []
+    # Dropping columns outside the model's feature set does not trigger missing-feature-schema.
+    trimmed = frame.drop(columns=["mean_speed", "tyre_age", "air_temp"])
+    assert missing_feature_groups(trimmed, "qualifying", feature_columns=q_features) == []
+    # Dropping a column used by the model still fails closed with missing-feature-schema.
+    broken = frame.drop(columns=["best_practice_pace_gap_s"])
+    assert "missing-feature-schema" in missing_feature_groups(
+        broken, "qualifying", feature_columns=q_features
+    )
+
+    # Count zero-flags only fire for counts linked to features in feature_columns.
+    zero_counts = dict(row)
+    zero_counts.update(
+        {
+            "recent_qualifying_count": 0,
+            "recent_race_count": 0,
+            "circuit_history_count": 0,
+            "season_history_count": 0,
+            "practice_sessions": 0,
+            "recent_race_rank": np.nan,
+        }
+    )
+    scoped_race = missing_feature_groups(
+        pd.DataFrame([zero_counts]),
+        "race",
+        feature_columns=["qualifying_position", "recent_race_rank"],
+    )
+    assert scoped_race == ["new-race-history"]
+
+
+def test_team_dnf_rate_uses_last_ten_events_not_raw_rows():
+    rows = []
+    # 11 prior race events for team "red":
+    # - Event 1 (oldest, outside last-10 window): 2 cars, BOTH Retired.
+    # - Events 2..10 (9 events): 2 cars each, all Finished.
+    # - Event 11 (most recent): 1 car only ("a"), Retired -> per-event rate = 1.0.
+    # Total rows = 21. Raw .tail(20) would leak 1 Retired row from Event 1 (2/20 = 0.10),
+    # whereas event-level last-10 window averages Events 2..11 (9 * 0.0 + 1 * 1.0) / 10 = 0.10.
+    # Verify explicitly with Event 11 Finished first (raw .tail(20) = 0.05 vs event-level = 0.0).
+    for rnd in range(1, 12):
+        start = f"2024-{rnd:02d}-02T13:00Z"
+        end = f"2024-{rnd:02d}-02T15:00Z"
+        drivers = ["a"] if rnd == 11 else ["a", "b"]
+        for pos, drv in enumerate(drivers, 1):
+            rows.append(
+                _row(
+                    f"2024-{rnd:02d}",
+                    "R",
+                    drv,
+                    start,
+                    end,
+                    team_id="red",
+                    position=pos,
+                    status="Retired" if rnd == 1 else "Finished",
+                )
+            )
+    targets = _target("race")
+    targets["team_id"] = ["red", "red"]
+    got = build_feature_rows(pd.DataFrame(rows), targets, mode="prospective").set_index("driver_id")
+    assert got.loc["a", "team_dnf_rate"] == pytest.approx(0.0)
+
+    # Now retire the sole car in Event 11 (1.0) and one of two cars in Event 10 (0.5):
+    # Event-level mean over last 10 events = (8 * 0.0 + 0.5 + 1.0) / 10 = 0.15.
+    for row in rows:
+        if row["event_id"] == "2024-11" and row["driver_id"] == "a":
+            row["status"] = "Retired"
+        if row["event_id"] == "2024-10" and row["driver_id"] == "b":
+            row["status"] = "Collision"
+    got_mixed = build_feature_rows(pd.DataFrame(rows), targets, mode="prospective").set_index(
+        "driver_id"
+    )
+    assert got_mixed.loc["a", "team_dnf_rate"] == pytest.approx(0.15)

@@ -1,6 +1,7 @@
 """Weekend inference. Provider delays and missing data fail closed."""
 
 import json
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -230,7 +231,11 @@ def target_rows(event: Event, target: str) -> pd.DataFrame:
 
 
 def validate_inputs(
-    rows: pd.DataFrame, target: str, validated_patterns: list[list[str]]
+    rows: pd.DataFrame,
+    target: str,
+    validated_patterns: list[list[str]],
+    *,
+    feature_columns: Iterable[str] | None = None,
 ) -> list[str]:
     if len(rows) < 2:
         raise ValueError("required entrants are unavailable")
@@ -243,7 +248,7 @@ def validate_inputs(
         "practice_pace_gap_s" not in rows or rows["practice_pace_gap_s"].notna().sum() < 2
     ):
         raise ValueError("required practice pace is unavailable")
-    flags = missing_feature_groups(rows, target)
+    flags = missing_feature_groups(rows, target, feature_columns=feature_columns)
     if "missing-feature-schema" in flags:
         raise ValueError("required feature schema is incomplete")
     if not covers_case(validated_patterns, flags):
@@ -268,16 +273,30 @@ def make_forecast(
             encoding="utf-8"
         )
     )
-    flags = validate_inputs(rows, target.target, record.validated_missing_patterns)
+    metadata_features = metadata.get("feature_columns")
+    flags = validate_inputs(
+        rows,
+        target.target,
+        record.validated_missing_patterns,
+        feature_columns=metadata_features,
+    )
     if target.roster_source and target.roster_source.endswith("provisional roster"):
         flags.append("roster-from-latest-session")
+    from .features import NUMERIC_FEATURES
+
+    feature_columns = metadata_features or list(NUMERIC_FEATURES)
     explanations = {}
     if record.kind == "catboost":
+        if not record.model_path:
+            raise ValueError("catboost model release is missing model_path")
         model = CatBoostRanker()
         model.load_model(str(verified_path(registry_root, record.model_path, record.hashes)))
-        scores = predict_scores(model, rows)
+        scores = predict_scores(model, rows, feature_columns=feature_columns)
         _, contributions = score_explanations(
-            model, rows, reference_medians=metadata.get("reference_medians")
+            model,
+            rows,
+            feature_columns=feature_columns,
+            reference_medians=metadata.get("reference_medians"),
         )
         explanations = {
             driver: [
@@ -290,7 +309,13 @@ def make_forecast(
         from .training import baseline_scores
 
         scores = baseline_scores(rows, target.target, record.baseline_name).to_numpy(dtype=float)
-    samples = sample_orders(rows.driver_id.tolist(), scores, temperature=record.temperature)
+    samples = sample_orders(
+        rows.driver_id.tolist(),
+        scores,
+        temperature=record.temperature,
+        chaos_temperature=record.chaos_temperature,
+        chaos_weight=record.chaos_weight,
+    )
     predictions = []
     for rank, i in enumerate(np.argsort(samples.expected_positions, kind="stable"), 1):
         probs = samples.position_probabilities[i]

@@ -1,9 +1,11 @@
 name: Publish weekend forecasts
 on:
   schedule:
-    # Refresh completed sessions; three nominal attempts per forecast window.
+    # Race-weekend polling (Thu-Mon UTC): three nominal attempts per forecast window.
     # GitHub may delay scheduled runs, so monitor cutoff windows.
-    - cron: "3,13,23,33,43,53 * * * *"
+    - cron: "3,13,23,33,43,53 * * * 4,5,6,0,1"
+    # Mid-week daily calendar check (Tue-Wed UTC) to detect rescheduled sessions.
+    - cron: "13 6 * * 2,3"
   workflow_dispatch:
 permissions:
   contents: write
@@ -27,16 +29,67 @@ jobs:
           version: "0.12.19"
           enable-cache: true
           python-version: "3.13"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: data/archive
           key: f1-session-cache-${{ github.run_id }}
           restore-keys: f1-session-cache-
       - run: uv sync --locked --no-dev
-      - name: Capture immutable baseline
-        run: cp site-data/forecasts/hashes.json "$RUNNER_TEMP/forecast-hashes.json"
+      - name: Capture immutable baseline and archive fingerprint
+        id: before
+        run: |
+          cp site-data/forecasts/hashes.json "$RUNNER_TEMP/forecast-hashes.json"
+          uv run --no-dev python - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib
+          from pathlib import Path
+
+          root = Path("data/archive")
+          files = sorted((p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).as_posix()) if root.is_dir() else []
+          if not files:
+              print("fingerprint=empty")
+          else:
+              digest = hashlib.sha256()
+              for path in files:
+                  with path.open("rb") as handle:
+                      content_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+                  rel = path.relative_to(root).as_posix()
+                  size = path.stat().st_size
+                  digest.update(f"{rel}\0{size}\0{content_sha}\n".encode("utf-8"))
+              print(f"fingerprint={digest.hexdigest()}")
+          PY
       - name: Refresh completed sessions and issue eligible forecasts
         run: uv run --no-dev f1forecast tick --refresh-calendar | tee "$RUNNER_TEMP/forecast-run.json"
+      - name: Check whether local archive cache changed
+        id: archive_state
+        env:
+          BEFORE_FP: ${{ steps.before.outputs.fingerprint }}
+        run: |
+          uv run --no-dev python - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib
+          import os
+          from pathlib import Path
+
+          root = Path("data/archive")
+          files = sorted((p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).as_posix()) if root.is_dir() else []
+          if not files:
+              after = "empty"
+          else:
+              digest = hashlib.sha256()
+              for path in files:
+                  with path.open("rb") as handle:
+                      content_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+                  rel = path.relative_to(root).as_posix()
+                  size = path.stat().st_size
+                  digest.update(f"{rel}\0{size}\0{content_sha}\n".encode("utf-8"))
+              after = digest.hexdigest()
+          changed = after != os.environ["BEFORE_FP"] and after != "empty"
+          print(f"changed={'true' if changed else 'false'}")
+          PY
+      - uses: actions/cache/save@v4
+        if: steps.archive_state.outputs.changed == 'true'
+        with:
+          path: data/archive
+          key: f1-session-cache-${{ github.run_id }}
       - run: uv run --no-dev f1forecast validate
       - name: Verify old hashes remain unchanged
         run: |

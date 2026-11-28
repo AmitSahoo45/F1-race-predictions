@@ -98,6 +98,40 @@ def test_missing_weather_and_qualifying_gap_require_evaluated_exact_pattern():
     assert validate_inputs(rows, "race", [pattern]) == pattern
     with pytest.raises(ValueError, match="missing-data"):
         validate_inputs(rows, "race", [["missing-observed-conditions"]])
+    # Individually validated flags must never authorize their unseen combination.
+    with pytest.raises(ValueError, match="missing-data"):
+        validate_inputs(rows, "race", [["missing-observed-conditions"], ["missing-qualifying-gap"]])
+
+
+def test_covers_case_allows_cleaner_subset_but_fails_closed_on_schema_or_unseen_combos():
+    from f1forecast.registry import covers_case
+
+    validated = [["missing-long-run-pace", "no-circuit-history"]]
+    assert covers_case(validated, [])
+    assert covers_case(validated, ["missing-long-run-pace", "no-circuit-history"])
+    assert covers_case(validated, ["missing-long-run-pace"])
+    assert covers_case(validated, ["no-circuit-history"])
+    assert not covers_case(validated, ["missing-long-run-pace", "missing-telemetry"])
+    assert not covers_case([["missing-feature-schema"]], ["missing-feature-schema"])
+    assert not covers_case(
+        [["missing-long-run-pace"], ["missing-qualifying-gap"]],
+        ["missing-long-run-pace", "missing-qualifying-gap"],
+    )
+
+
+def test_validate_inputs_respects_model_feature_columns():
+    rows = pd.DataFrame({name: [1.0, 2.0] for name in NUMERIC_FEATURES})
+    rows.loc[0, "air_temp"] = float("nan")
+    rows.loc[0, "mean_speed"] = float("nan")
+    assert (
+        validate_inputs(
+            rows,
+            "race",
+            [],
+            feature_columns=["qualifying_position", "recent_race_rank"],
+        )
+        == []
+    )
 
 
 def test_empty_registry_and_future_training_are_never_approved():

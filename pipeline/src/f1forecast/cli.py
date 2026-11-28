@@ -4,7 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -53,7 +53,7 @@ def parser() -> argparse.ArgumentParser:
         model.add_argument("target", choices=["qualifying", "race"])
         model.add_argument("--data", default="data/training.parquet")
         model.add_argument("--output", default="models/runs")
-        model.add_argument("--iterations", type=int, default=300)
+        model.add_argument("--iterations", type=int, default=None)
         model.add_argument("--min-train-events", type=int, default=3)
         if command == "train":
             model.add_argument("--training-cutoff", required=True, help="UTC ISO timestamp")
@@ -109,6 +109,11 @@ def parser() -> argparse.ArgumentParser:
         "--snapshot-files",
         action="store_true",
         help="Read immutable snapshots while a backfill owns the catalog",
+    )
+    historical.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use cached Jolpica schedules without live network requests",
     )
     return root
 
@@ -237,7 +242,9 @@ def dispatch(args: argparse.Namespace) -> int:
         else:
             report = walk_forward_backtest(data, args.target, **common)
             path = destination / f"{args.target}.evaluation.json"
-            path.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
+            path.write_text(
+                json.dumps(report, separators=(",", ":"), allow_nan=False) + "\n", encoding="utf-8"
+            )
             print(f"Evaluation: {path}; promotion passed: {report['promotion_passed']}")
     elif command == "approve":
         from .registry import approve_model
@@ -280,7 +287,18 @@ def dispatch(args: argparse.Namespace) -> int:
         real_current_events = [
             e for e in site.events if e.season == clock.year and e.id.startswith(f"{clock.year}-")
         ]
-        if real_current_events and not has_weekend_work(site, clock):
+        weekend_due = not real_current_events or has_weekend_work(site, clock)
+        calendar_cache = Path(args.archive) / "jolpica-cache" / f"{clock.year}_0.json"
+        last_calendar_check = site.generated_at
+        if calendar_cache.exists():
+            cache_checked_at = datetime.fromtimestamp(calendar_cache.stat().st_mtime, tz=UTC)
+            last_calendar_check = max(last_calendar_check, cache_checked_at)
+        calendar_stale = (
+            args.refresh_calendar
+            and not args.offline
+            and (clock - last_calendar_check) >= timedelta(hours=24)
+        )
+        if not weekend_due and not calendar_stale:
             print(
                 json.dumps(
                     {"status": "idle", "reason": "Outside weekend work windows; no files changed."}
@@ -288,12 +306,23 @@ def dispatch(args: argparse.Namespace) -> int:
             )
             return 0
         if args.refresh_calendar and not args.offline:
-            sync_calendar(
-                datetime.now(UTC).year,
+            site = sync_calendar(
+                clock.year,
                 args.site_data,
                 Path(args.archive) / "jolpica-cache",
                 refresh=True,
             )
+            if not has_weekend_work(site, clock):
+                print(
+                    json.dumps(
+                        {
+                            "status": "idle",
+                            "calendar_refreshed": True,
+                            "reason": "Daily calendar check complete; outside weekend work windows.",
+                        }
+                    )
+                )
+                return 0
         print(
             json.dumps(
                 run_tick(args.site_data, args.archive, args.registry, ingest=not args.offline),
@@ -324,6 +353,7 @@ def dispatch(args: argparse.Namespace) -> int:
             args.site_data,
             years=args.years,
             use_catalog=not args.snapshot_files,
+            offline=args.offline,
         )
         print(
             f"Published {len(site.events)} real events, {len(site.forecasts)} forecasts and {len(site.analyses)} observed analyses."

@@ -11,7 +11,11 @@ import pandas as pd
 
 from .archive import latest_snapshot, load_summaries, write_snapshot
 from .identity import canonical_team_id
-from .lap_summaries import LAP_SUMMARY_SEMANTICS, summarize_laps
+from .lap_summaries import (
+    LAP_SUMMARY_SEMANTICS,
+    summarize_laps,
+    summarize_qualifying_results,
+)
 from .providers import FastF1Provider, JolpicaProvider, RawSession, SourceValidationError
 
 SESSION_TYPES = {"FP1", "FP2", "FP3", "Q", "SQ", "S", "R"}
@@ -171,6 +175,7 @@ def normalize_session(
         results.set_index("Abbreviation") if "Abbreviation" in results else pd.DataFrame()
     )
     qualifying_best = {}
+    qualifying_details: dict[str, dict[str, float]] = {}
     if raw.session_type == "Q":
         for phase in ("Q1", "Q2", "Q3"):
             if phase in results:
@@ -178,6 +183,7 @@ def normalize_session(
                 if not phase_values.empty:
                     times = pd.to_timedelta(phase_values, errors="coerce").dt.total_seconds()
                     qualifying_best[phase] = times.min()
+        qualifying_details = summarize_qualifying_results(results)
     telemetry_rows: list[pd.DataFrame] = []
     rejected_trace_rows: list[pd.DataFrame] = []
     rejected_telemetry: dict[str, str] = {}
@@ -236,9 +242,21 @@ def normalize_session(
             if result is not None and not _missing(result.get("Status"))
             else None
         )
-        if status and status.lower() in {"did not start", "disqualified", "dns", "dsq"}:
+        invalid_status_tokens = (
+            "did not start",
+            "dns",
+            "disqual",
+            "dsq",
+            "did not qualify",
+            "dnq",
+            "withdrew",
+        )
+        if status and any(token in status.lower() for token in invalid_status_tokens):
             position = None
         qualifying_gap: float | None = None
+        q_extra = qualifying_details.get(driver, {})
+        qualifying_phase = q_extra.get("qualifying_phase")
+        qualifying_best_gap_s = q_extra.get("qualifying_best_gap_s")
         if raw.session_type == "Q" and result is not None:
             for phase in ("Q3", "Q2", "Q1"):
                 if (
@@ -298,6 +316,10 @@ def normalize_session(
                 if "TrackTemp" in weather and bool(_column(weather, "TrackTemp").notna().any())
                 else pd.NA,
                 "qualifying_gap": qualifying_gap,
+                "qualifying_phase": qualifying_phase if qualifying_phase is not None else pd.NA,
+                "qualifying_best_gap_s": qualifying_best_gap_s
+                if qualifying_best_gap_s is not None
+                else pd.NA,
             }
         )
     summary = pd.DataFrame(rows)

@@ -13,14 +13,31 @@ from f1forecast.features import COMPOUND_FEATURES, NUMERIC_FEATURES
 FEATURE_GROUPS: dict[str, str] = {
     "recent_qualifying_rank": "recent qualifying form",
     "recent_qualifying_count": "recent qualifying form",
+    "ewm_qualifying_rank": "recent qualifying form",
+    "season_qualifying_rank": "season form",
     "recent_race_rank": "recent race form",
     "recent_race_count": "recent race form",
+    "ewm_race_rank": "recent race form",
+    "season_race_rank": "season form",
+    "recent_race_gain": "racecraft & position gain",
+    "driver_dnf_rate": "reliability & finish history",
     "recent_team_qualifying_rank": "team form",
     "recent_team_race_rank": "team form",
+    "ewm_team_qualifying_rank": "team form",
+    "ewm_team_race_rank": "team form",
+    "season_team_qualifying_rank": "season form",
+    "season_team_race_rank": "season form",
+    "season_history_count": "season form",
+    "driver_vs_team_qualifying": "driver vs teammate form",
+    "driver_vs_team_race": "driver vs teammate form",
+    "team_dnf_rate": "reliability & finish history",
     "circuit_qualifying_rank": "circuit history",
     "circuit_race_rank": "circuit history",
     "circuit_history_count": "circuit history",
     "practice_pace_gap_s": "practice pace",
+    "best_practice_pace_gap_s": "practice pace",
+    "min_practice_pace_gap_s": "practice pace",
+    "latest_practice_pace_gap_s": "practice pace",
     "long_run_pace_gap_s": "long-run pace",
     "consistency_s": "stint consistency",
     "usable_laps": "practice coverage",
@@ -34,7 +51,78 @@ FEATURE_GROUPS: dict[str, str] = {
     "practice_sessions": "practice coverage",
     "qualifying_position": "qualifying result",
     "qualifying_gap_s": "qualifying result",
+    "qualifying_rank_fraction": "qualifying result",
+    "qualifying_phase": "qualifying result",
+    "qualifying_best_gap_s": "qualifying result",
 }
+
+# Target-specific feature sets and regularized PairLogit hyperparameters selected
+# strictly on 2022-2024 chronological development OOF (never tuned on 2025/2026).
+TARGET_FEATURES: dict[str, tuple[str, ...]] = {
+    "qualifying": (
+        "recent_qualifying_rank",
+        "ewm_qualifying_rank",
+        "ewm_race_rank",
+        "ewm_team_qualifying_rank",
+        "ewm_team_race_rank",
+        "season_qualifying_rank",
+        "season_team_qualifying_rank",
+        "driver_vs_team_qualifying",
+        "circuit_qualifying_rank",
+        "circuit_history_count",
+        "practice_pace_gap_s",
+        "best_practice_pace_gap_s",
+        "min_practice_pace_gap_s",
+        "latest_practice_pace_gap_s",
+        "long_run_pace_gap_s",
+        "consistency_s",
+        "usable_laps",
+        "practice_sessions",
+    ),
+    "race": (
+        "qualifying_position",
+        "qualifying_rank_fraction",
+        "qualifying_phase",
+        "qualifying_best_gap_s",
+        "qualifying_gap_s",
+        "recent_race_rank",
+        "ewm_race_rank",
+        "ewm_qualifying_rank",
+        "ewm_team_race_rank",
+        "ewm_team_qualifying_rank",
+        "season_race_rank",
+        "season_team_race_rank",
+        "driver_vs_team_race",
+        "recent_race_gain",
+        "driver_dnf_rate",
+        "team_dnf_rate",
+        "circuit_race_rank",
+        "best_practice_pace_gap_s",
+        "long_run_pace_gap_s",
+        "consistency_s",
+    ),
+}
+
+TARGET_HYPERPARAMETERS: dict[str, dict[str, int | float]] = {
+    "qualifying": {
+        "iterations": 200,
+        "depth": 3,
+        "learning_rate": 0.03,
+        "l2_leaf_reg": 25.0,
+    },
+    "race": {
+        "iterations": 220,
+        "depth": 2,
+        "learning_rate": 0.03,
+        "l2_leaf_reg": 35.0,
+    },
+}
+
+
+def feature_columns_for_target(target: str) -> tuple[str, ...]:
+    if target not in TARGET_FEATURES:
+        raise ValueError("target must be qualifying or race")
+    return TARGET_FEATURES[target]
 
 
 def fit_ranker(
@@ -42,9 +130,12 @@ def fit_ranker(
     *,
     feature_columns: Sequence[str] = NUMERIC_FEATURES,
     iterations: int = 300,
+    depth: int = 5,
+    learning_rate: float = 0.05,
+    l2_leaf_reg: float = 5.0,
     random_seed: int = 42,
 ) -> CatBoostRanker:
-    """Fit one model target; rows must contain complete event result orders."""
+    """Fit one model target; rows must contain complete unique classified event orders."""
     features = list(feature_columns)
     if rows.empty or not features or not {"event_id", "position"}.issubset(rows.columns):
         raise ValueError("training requires event groups, features, and positions")
@@ -71,9 +162,9 @@ def fit_ranker(
     model = CatBoostRanker(
         loss_function="PairLogit",
         iterations=iterations,
-        depth=5,
-        learning_rate=0.05,
-        l2_leaf_reg=5,
+        depth=depth,
+        learning_rate=learning_rate,
+        l2_leaf_reg=l2_leaf_reg,
         random_seed=random_seed,
         verbose=False,
         allow_writing_files=False,

@@ -14,10 +14,14 @@ export const metadata: Metadata = {
   description: 'An independent Formula 1 prediction project. Explore qualifying and race forecasts, public data, and honest model evidence.',
 };
 
+const THEME_INIT_SCRIPT =
+  "try{var t=localStorage.getItem('apex-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;}}catch(e){}";
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const { demo_notice, events } = getSiteData();
   const season = events.length ? Math.max(...events.map((event) => event.season)) : new Date().getUTCFullYear();
-  return <html lang="en" data-theme="dark" className={`${space.variable} ${plex.variable}`}>
+  return <html lang="en" data-theme="dark" suppressHydrationWarning className={`${space.variable} ${plex.variable}`}>
+    <head><script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} /></head>
     <body><a className="skip-link" href="#main">Skip to content</a><SiteHeader season={season} /><DemoBanner notice={demo_notice} />{children}<SiteFooter /></body>
   </html>;
 }
