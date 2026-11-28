@@ -2,7 +2,7 @@
 
 A cinematic Formula 1 forecasting application: a local Python data and ML pipeline publishes validated, immutable JSON to a static Next.js site. There is no runtime API or database server.
 
-**Current evidence:** the application uses real provider calendars and archived session observations. Synthetic predictions have been removed from its public data bundle. Full historical ingestion and chronological evaluation are in progress; accuracy is not claimed before those reports exist. A prospective race weekend and public deployment remain separate release gates; see [verification](docs/verification.md).
+**Current evidence:** the application uses real provider calendars, archived session observations, and chronological historical backtests (2022–2024 development, locked 2025 held-out test, separate 2026 evaluation). Synthetic predictions have been removed from its public data bundle; evaluated CatBoost and baseline models are registered in `models/registry.json`. All reported metrics remain historical reconstructions, and a prospective race weekend and public deployment remain separate release gates; see [verification](docs/verification.md).
 
 ## Run locally
 
@@ -70,7 +70,9 @@ uv run f1forecast tick --refresh-calendar
 uv run f1forecast validate
 ```
 
-Calendar synchronization refreshes actual provider events. Forecasts are issued once, in the final polling window before the 30-minute cutoff. Delayed jobs never backfill an issued forecast. A missing approved model, required input, or unvalidated optional-data case prevents publication. Missing forecasts become explicit unavailable states in the UI even if a static build has become old.
+Calendar synchronization refreshes actual provider events. Completed sessions (including sprint qualifying and sprint) are refreshed independently of forecasts for seven days after their scheduled end. Finalized observations publish practice analysis, driver identities and available telemetry even without an approved model or issued forecast. SQ/S are archived; the current UI's result views remain qualifying and race. Incomplete feeds are retried and complete cached sessions are reused.
+
+Forecasts are issued once, in the final polling window before the 30-minute cutoff. Delayed jobs never backfill an issued forecast. A missing approved model, required input, or unvalidated optional-data case prevents forecast publication. Missing forecasts become explicit unavailable states in the UI even if a static build has become old.
 
 Entrants can be inferred from the latest completed pre-target session, with this provenance visible in the forecast. To incorporate a confirmed substitution before a specific target, use a JSON array of driver objects (`id`, `code`, `name`, `team`, `color`) and record its source:
 
@@ -93,7 +95,7 @@ The workflows are ready for a public GitHub repository, but no repository has be
 1. Push reviewed code and derived release artifacts to your repository.
 2. Select **GitHub Actions** as the repository's Pages build source.
 3. Run **Deploy static site**. Its build receives the correct project `basePath`.
-4. Scheduled inference runs at minutes 3, 13, 23, 33, 43 and 53, which gives three attempts inside each 30-minute pre-cutoff window. It exits without provider calls when no model is approved and without artifact writes outside active weekend windows.
+4. The workflow polls at minutes 3, 13, 23, 33, 43 and 53 from Thursday through Monday UTC and runs a once-daily calendar check on Tuesday and Wednesday UTC, saving the archive cache only when session files change. GitHub may delay these runs; three nominal attempts per forecast window are not guaranteed. Completed-session refreshes run outside forecast windows and without an approved model. Observation-only changes also trigger deployment; unchanged data creates no commit. Check `available_sessions`, `pending_sessions`, `updated_analyses` and `errors` in the execution summary. If scheduling is delayed, manually dispatch `forecast.yml`; forecast issuance still requires the run to finish before the cutoff.
 
 The forecast workflow preserves its cache, serializes publication, verifies existing forecast hashes and explicitly deploys the new publication commit. GitHub scheduling is best effort; runs may be delayed or disabled after repository inactivity. Check the workflow summary and the forecast's recorded cutoff. No paid service or secret is needed for historical ingestion.
 
