@@ -280,6 +280,55 @@ def test_practice_driver_list_keeps_zero_lap_entrant_without_target_results():
     assert coverage["session_complete"]
 
 
+def test_live_mirror_reads_a_session_of_a_weekend_still_in_progress():
+    from f1forecast.bulk_provider import TracingInsightsProvider as Provider
+
+    live = "d" * 40
+    transport, requested = _fixture_transport()
+    provider = _provider(transport)
+    provider = Provider(
+        provider.jolpica, practice_roster=provider.practice_roster,
+        client=provider.client, now=lambda: datetime(2022, 3, 19, 9, tzinfo=UTC),  # Saturday.
+        sleep=lambda _s: None, live_commit=live,
+    )
+    raw = provider.fetch_session(2022, 1, "FP1")
+    assert raw.source == f"TracingInsights/2022@{live}"
+    assert requested and all(f"/{live}/" in url for url in requested)
+    assert raw.source_labels["revision"].startswith("live")
+    assert "may revise" in raw.completion_evidence
+    with pytest.raises(ValueError, match="has not reached its scheduled end"):
+        provider.fetch_session(2022, 1, "Q")  # Saturday 09:00, qualifying starts at 15:00.
+    pinned = _provider(_fixture_transport()[0])
+    pinned.now = lambda: datetime(2022, 3, 19, 9, tzinfo=UTC)
+    with pytest.raises(ValueError, match="fully past Grand Prix weekend"):
+        pinned.fetch_session(2022, 1, "FP1")  # Pinned mode stays historical-only.
+
+
+def test_live_mirror_revision_is_resolved_with_git_and_validated(monkeypatch):
+    import subprocess
+
+    from f1forecast.bulk_provider import resolve_live_commit
+    from f1forecast.providers import SourceUnavailableError
+
+    calls = []
+
+    def ls_remote(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout=f"{'e' * 40}\tHEAD\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", ls_remote)
+    assert resolve_live_commit(2026) == "e" * 40
+    assert calls[0][:2] == ["git", "ls-remote"] and "TracingInsights/2026.git" in calls[0][2]
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda args, **_k: subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal: x"),
+    )
+    with pytest.raises(SourceUnavailableError, match="fatal: x"):
+        resolve_live_commit(2026)
+    with pytest.raises(ValueError, match="full commit SHA"):
+        TracingInsightsProvider(_Jolpica(), practice_roster=object(), live_commit="main")
+
+
 def test_reviewed_revisions_are_full_shas_and_keep_superseded_2026_pin():
     from f1forecast.bulk_provider import EARLIER_REVIEWED_COMMITS, reviewed_commits
 

@@ -180,6 +180,57 @@ class FastF1OncePerTick:
             raise
 
 
+def _live_mirror_provider(year: int, archive_dir: str | Path) -> Any:
+    """The TracingInsights mirror at its current revision, resolved once per tick."""
+    from .bulk_provider import TracingInsightsProvider, resolve_live_commit
+    from .providers import FastF1Provider, JolpicaProvider
+
+    archive = Path(archive_dir)
+    return TracingInsightsProvider(
+        JolpicaProvider(archive / "jolpica-cache"),
+        practice_roster=FastF1Provider(archive / "fastf1-cache"),
+        live_commit=resolve_live_commit(year),
+    )
+
+
+class FastF1ThenLiveMirror:
+    """Read a weekend session from FastF1, or else from the mirror's live revision.
+
+    F1's archive has refused unauthenticated downloads since October 2026. A
+    refused session is read from the TracingInsights mirror as it stands now,
+    with the same identity, roster and schema checks as the pinned import; its
+    source URLs record the exact revision. When the mirror has not published
+    the session yet, both reasons are recorded and the next tick retries.
+    """
+
+    def __init__(self, fastf1: Any, archive_dir: str | Path) -> None:
+        self.fastf1 = fastf1
+        self.archive_dir = archive_dir
+        self.mirrors: dict[int, Any] = {}
+
+    def fetch_session(self, year: int, event: str | int, session_type: str) -> Any:
+        from .providers import SourceUnavailableError
+
+        try:
+            return self.fastf1.fetch_session(year, event, session_type)
+        except SourceUnavailableError as refused:
+            try:
+                if year not in self.mirrors:
+                    self.mirrors[year] = _live_mirror_provider(year, self.archive_dir)
+                mirror = self.mirrors[year]
+                if isinstance(mirror, Exception):
+                    raise mirror
+                return mirror.fetch_session(year, event, session_type)
+            except (
+                ValueError, OSError, RuntimeError, LookupError, httpx.HTTPError,
+            ) as exc:
+                if year not in self.mirrors:
+                    self.mirrors[year] = exc  # Do not resolve a failing revision twice.
+                raise SourceUnavailableError(
+                    f"{refused} Live mirror: {type(exc).__name__}: {exc}"
+                ) from exc
+
+
 def refresh_observations(
     site: SiteData, event: Event, root: Path, archive_dir: str | Path,
     clock: datetime, report: dict, *, ingest: bool, fastf1_provider: Any = None,
@@ -466,7 +517,9 @@ def run_tick(
     if ingest:
         from .ingestion import FastF1Provider
 
-        fastf1_provider = FastF1OncePerTick(FastF1Provider(Path(archive_dir) / "fastf1-cache"))
+        fastf1_provider = FastF1ThenLiveMirror(
+            FastF1OncePerTick(FastF1Provider(Path(archive_dir) / "fastf1-cache")), archive_dir
+        )
     for event in site.events:
         # Synthetic example events are not provider identities or real calendars.
         if not event.id.startswith(f"{event.season}-"):

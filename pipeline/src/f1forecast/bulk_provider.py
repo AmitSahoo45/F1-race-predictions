@@ -11,7 +11,9 @@ uses the same RawSession normalization and immutable archive as direct FastF1.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import threading
 import time
 import unicodedata
@@ -165,12 +167,37 @@ class _Limiter:
             self.next_at = max(self.monotonic(), self.next_at) + 0.25
 
 
-class TracingInsightsProvider:
-    """Historical-only pinned JSON reader with Jolpica schedule and labels.
+def resolve_live_commit(year: int, *, timeout: float = 30.0) -> str:
+    """The mirror's current default-branch revision, read without the GitHub API quota."""
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", f"https://github.com/TracingInsights/{year}.git", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SourceUnavailableError(f"live mirror revision for {year} unavailable: {exc}") from exc
+    fields = result.stdout.split()
+    commit = fields[0] if result.returncode == 0 and fields else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise SourceUnavailableError(
+            f"live mirror revision for {year} unavailable: {result.stderr.strip()[:160]}"
+        )
+    return commit
 
-    `completed` means a published pinned JSON session from a weekend whose
-    scheduled GP ended at least 24 hours earlier, with published classification
-    rows for Q/R. It does not claim observation of FastF1's Finalised event.
+
+class TracingInsightsProvider:
+    """Pinned JSON reader with Jolpica schedule and labels; optionally live.
+
+    Pinned mode reads a reviewed revision, only for a weekend whose scheduled GP
+    ended at least 24 hours earlier. Live mode (``live_commit``) reads the
+    revision resolved for this run, for any session past its scheduled end, so a
+    weekend in progress can feed a forecast. A live revision is recorded in every
+    source URL but has not been reviewed, and the publisher may revise its files
+    later. `completed` never claims observation of FastF1's Finalised event.
     """
 
     def __init__(
@@ -183,7 +210,11 @@ class TracingInsightsProvider:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         event_name_overrides: dict[tuple[int, int], str] | None = None,
+        live_commit: str | None = None,
     ) -> None:
+        if live_commit is not None and not re.fullmatch(r"[0-9a-f]{40}", live_commit):
+            raise ValueError("live mirror revision must be a full commit SHA")
+        self.live_commit = live_commit
         self.jolpica = jolpica_provider
         self.practice_roster = practice_roster
         self.client = client or httpx.Client(
@@ -465,12 +496,17 @@ class TracingInsightsProvider:
         if source_session is None or grand_prix is None:
             raise ValueError("Jolpica calendar lacks target or Grand Prix schedule")
         now = pd.Timestamp(self.now())
-        if now.tzinfo is None or now < pd.Timestamp(grand_prix.end) + timedelta(hours=24):
+        live = self.live_commit is not None
+        if now.tzinfo is None:
+            raise ValueError("bulk adapter clock must be timezone-aware")
+        if live and now < pd.Timestamp(source_session.end):
+            raise ValueError("live mirror session has not reached its scheduled end")
+        if not live and now < pd.Timestamp(grand_prix.end) + timedelta(hours=24):
             raise ValueError("bulk adapter requires a fully past Grand Prix weekend")
         session_start, schedule_source = self.practice_roster.fetch_schedule(year, round_number, kind)
         if session_start.tzinfo is None or session_start >= now:
             raise SourceValidationError("FastF1 schedule must provide a past UTC session start")
-        commit = COMMITS[year]
+        commit = self.live_commit if self.live_commit is not None else COMMITS[year]
         event_name = self.event_name_overrides.get((year, round_number), race["raceName"])
         if not isinstance(event_name, str) or not event_name:
             raise ValueError("Jolpica calendar lacks a usable event name")
@@ -598,6 +634,9 @@ class TracingInsightsProvider:
             else practice_roster_label,
             "schedule": "FastF1 UTC event schedule; Jolpica event/circuit identity",
             "driver_identity": "Jolpica driverId with source driver code fallback",
+            "revision": "live default-branch revision resolved for this run; not reviewed"
+            if live
+            else "reviewed pinned revision",
         }
         return RawSession(
             season=year,
@@ -616,7 +655,11 @@ class TracingInsightsProvider:
             source_files=source_files,
             source_labels=source_labels,
             completion_evidence=(
-                "Published pinned historical JSON after scheduled Grand Prix end + 24h"
+                "Live mirror JSON published after the scheduled session end; the publisher "
+                "may revise it later; Jolpica classification present for Q/R; FastF1 "
+                "Finalised not asserted"
+                if live
+                else "Published pinned historical JSON after scheduled Grand Prix end + 24h"
                 "; Jolpica classification present for Q/R; FastF1 Finalised not asserted"
             ),
             extraction_version="fastf1-merged-v1",

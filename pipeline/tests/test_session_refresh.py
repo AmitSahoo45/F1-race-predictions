@@ -10,6 +10,7 @@ from f1forecast import cli
 from f1forecast.archive import load_event_snapshots
 from f1forecast.contracts import ActualResult, Analysis, Event, EventTelemetry, SiteData
 from f1forecast.operations import has_weekend_work, retain_published_observations, run_tick
+from f1forecast.providers import SourceUnavailableError
 from f1forecast.publication import publish_forecast, publish_site, verify_archive, verify_telemetry
 from test_analysis_export import source_session
 from test_weekend_rehearsal import Q_START, _site
@@ -141,17 +142,58 @@ def test_fastf1_archive_without_data_is_recorded_per_session_not_a_crash(weekend
     monkeypatch.setattr("f1forecast.providers.time.sleep", lambda _seconds: None)
     monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_races", lambda *_: [])
     monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_drivers", lambda *_: [])
+    mirrors = []
+
+    def no_mirror(year, _archive):
+        mirrors.append(year)
+        raise SourceUnavailableError("live mirror revision for 2026 unavailable: offline")
+
+    monkeypatch.setattr("f1forecast.operations._live_mirror_provider", no_mirror)
     report = run_tick(site_dir, archive, registry, now=Q_START - timedelta(hours=6))
     refresh = {error["session"]: error["reason"] for error in report["errors"] if error.get("session")}
     assert set(refresh) == {"2026-01-FP1", "2026-01-SQ"}  # Both recorded; neither crashed tick.
     assert "could not load timing data" in refresh["2026-01-FP1"]
     assert "DataNotLoadedError" in refresh["2026-01-FP1"]  # FastF1's own cause is kept.
+    assert all("Live mirror: SourceUnavailableError" in reason for reason in refresh.values())
     # After one refusal the tick stops asking FastF1; the next tick retries SQ.
     assert "FastF1 refused 2026 1 FP1 earlier in this tick" in refresh["2026-01-SQ"]
     assert len(loads) == 1
+    assert mirrors == [2026]  # A failing live revision is resolved once per tick.
     persisted = saved_site(site_dir)
     assert persisted.forecasts == [] and persisted.analyses == []
     assert [t.state for t in persisted.events[0].targets] == ["scheduled", "scheduled"]
+
+
+def test_refused_fastf1_sessions_are_read_from_the_live_mirror(weekend, monkeypatch):
+    site, site_dir, archive, registry = weekend
+
+    class Refused:
+        def fetch_session(self, year, event, kind):
+            raise SourceUnavailableError(f"FastF1 could not load timing data for {year} {event} {kind}")
+
+    mirrored = []
+
+    class LiveMirror:
+        def fetch_session(self, year, event, kind):
+            mirrored.append(kind)
+            session = next(s for s in site.events[0].sessions if s.kind == kind)
+            return replace(
+                source_session(kind), season=2026, event_id="2026-01",
+                circuit_id="test_circuit", session_start=pd.Timestamp(session.start),
+                session_end=pd.Timestamp(session.end), source="TracingInsights/2026@" + "c" * 40,
+            )
+
+    monkeypatch.setattr("f1forecast.ingestion.FastF1Provider", lambda *_: Refused())
+    monkeypatch.setattr("f1forecast.operations._live_mirror_provider", lambda *_: LiveMirror())
+    monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_races", lambda *_: [])
+    monkeypatch.setattr("f1forecast.providers.JolpicaProvider.fetch_drivers", lambda *_: [])
+    report = run_tick(site_dir, archive, registry, now=Q_START - timedelta(hours=6))
+    assert report["errors"] == []
+    assert set(report["available_sessions"]) == {"2026-01-FP1", "2026-01-SQ"}
+    assert mirrored == ["FP1", "SQ"]
+    snapshots = load_event_snapshots(archive, "2026-01")
+    assert {m["source"] for m, _, _ in snapshots} == {"TracingInsights/2026@" + "c" * 40}
+    assert saved_site(site_dir).analyses[0].drivers[0].practice_pace_s == 92.0
 
 
 def test_partial_practice_is_not_published_and_retries_after_finalization(weekend, monkeypatch):
