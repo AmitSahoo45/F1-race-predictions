@@ -65,6 +65,14 @@ jobs:
                   digest.update(f"{rel}\0{size}\0{content_sha}\n".encode("utf-8"))
               print(f"fingerprint={digest.hexdigest()}")
           PY
+      - name: Import completed rounds missing from the approved history
+        # The approved release's history ends at 2026-16, and this cache never held
+        # rounds 17-21. Reads the reviewed mirror pin; complete sessions are skipped.
+        continue-on-error: true
+        run: >-
+          uv run --no-dev python -m f1forecast.bulk_backfill --archive data/archive
+          --years 2026 --rounds 17 18 19 20 21 --sessions FP1 FP2 FP3 Q R
+          --report "$RUNNER_TEMP/bulk-backfill.json"
       - name: Refresh completed sessions and issue eligible forecasts
         run: |
           set -o pipefail

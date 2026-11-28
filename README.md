@@ -38,6 +38,8 @@ The pipeline exposes commands for cached, resumable ingestion. Direct FastF1 dow
 
 > Since October 2026 F1's timing archive serves only signed-in, paying F1 TV subscribers. Direct FastF1 downloads (`ingest`, `backfill`, scheduled ticks) therefore fail closed with "FastF1 could not load timing data" for any session that is not already cached.
 >
+> During a weekend, the tick then reads the refused session from the TracingInsights mirror's current revision. The commit is recorded in every source URL, and the same checks apply as for the pinned import. Forecasts can therefore still be issued once the mirror has published the practice or qualifying data, which took 1–4 hours after each Qatar 2026 session. The 2026 Qatar qualifying forecast was issued this way.
+>
 > A completed weekend can still be imported from the TracingInsights mirror from 24 hours after its race. The mirror revision pinned in `COMMITS` (`pipeline/src/f1forecast/bulk_provider.py`) must contain that weekend; a new pin needs an overlap check of the files already archived. Then run:
 >
 > ```powershell
@@ -107,6 +109,17 @@ The workflows are ready for a public GitHub repository, but no repository has be
 2. Select **GitHub Actions** as the repository's Pages build source.
 3. Run **Deploy static site**. Its build receives the correct project `basePath`.
 4. The workflow polls at minutes 3, 13, 23, 33, 43 and 53 from Thursday through Monday UTC and runs a once-daily calendar check on Tuesday and Wednesday UTC, saving the archive cache only when session files change. GitHub may delay these runs; three nominal attempts per forecast window are not guaranteed. Completed-session refreshes run outside forecast windows and without an approved model. Observation-only changes also trigger deployment; unchanged data creates no commit. Check `available_sessions`, `pending_sessions`, `updated_analyses` and `errors` in the execution summary. Each recorded error appears as a workflow warning. A crashed tick fails the run. A run in which a target passes its cutoff without a forecast publishes its changes and then fails its final `alert` job, so GitHub sends a failure notification. If scheduling is delayed, manually dispatch `forecast.yml`; forecast issuance still requires the run to finish before the cutoff.
+
+### Reliable forecast timing
+
+GitHub starts scheduled runs late (a median gap of about five hours here), and a forecast can be issued only in the 30 minutes before its cutoff. Two triggers cover this:
+
+- **Window waiter (built in).** `forecast-window.yml` is scheduled every 30 minutes, Thursday to Monday. Each run that GitHub starts waits for any forecast window opening in the next 5.5 hours, then dispatches `forecast.yml` 24, 14 and 6 minutes before the cutoff.
+- **External timer (recommended).** A free scheduler such as cron-job.org calls GitHub's dispatch API every 10 minutes, so runs start on time:
+  1. In GitHub, go to *Settings → Developer settings → Personal access tokens → Fine-grained tokens*. Create a token with access to this repository only, and the repository permission *Actions: Read and write*.
+  2. In the scheduler, create a `POST` request to `https://api.github.com/repos/<owner>/<repo>/actions/workflows/forecast.yml/dispatches` with the body `{"ref":"main"}`. Add the headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`. A successful call returns HTTP 204.
+
+  Outside forecast windows a run exits as idle within about a minute.
 
 The forecast workflow preserves its cache, serializes publication, verifies existing forecast hashes and explicitly deploys the new publication commit. GitHub scheduling is best effort; runs may be delayed or disabled after repository inactivity. Check the workflow summary and the forecast's recorded cutoff. No paid service or secret is needed for cached sessions or the pinned mirror. Direct FastF1 downloads of new sessions now need a paid F1 TV subscription, with its credentials stored as repository secrets for CI; this project does not use that yet.
 
