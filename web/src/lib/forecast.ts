@@ -51,9 +51,14 @@ export function deriveCalendarStatus(
     };
   });
   if (views.some((entry) => entry.view.label === 'Demonstration')) return 'Demonstration';
-  if (views.some((entry) => entry.item.state === 'issued')) {
+  const issued = views.filter((entry) => entry.item.state === 'issued');
+  if (issued.length > 0) {
     if (views.some((entry) => entry.view.label === 'Issued')) return 'Issued';
     if (views.some((entry) => entry.view.label === 'Awaiting result')) return 'Awaiting result';
+    if (issued.length < views.length && issued.length === 1) {
+      const prefix = issued[0].item.target === 'qualifying' ? 'Q issued' : 'R issued';
+      return winnerCode ? `${prefix} · P1 ${winnerCode}` : prefix;
+    }
     return winnerCode ? `Issued · P1 ${winnerCode}` : 'Reconciled';
   }
   if (views.some((entry) => entry.view.label === 'Scheduled')) return 'Scheduled';

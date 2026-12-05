@@ -504,3 +504,29 @@ def test_tick_refreshes_stale_calendar_daily_outside_weekend_windows(tmp_path, m
     assert cli.main(argv) == 0
     assert sync_calls == [(season, True)]
     assert json.loads(capsys.readouterr().out)["status"] == "idle"
+
+
+def test_missed_cutoff_preserves_prior_in_window_failure_reason(tmp_path, monkeypatch):
+    site = _site()
+    q_target = next(t for t in site.events[0].targets if t.target == "qualifying")
+    q_target.reason = "unvalidated missing-data case: missing-team-form"
+    site_dir = tmp_path / "site-data"
+    archive_dir = tmp_path / "archive"
+    registry = tmp_path / "registry.json"
+    publish_site(site, site_dir)
+    registry.write_text('{"schema_version":"1.0","models":[]}', encoding="utf-8")
+    monkeypatch.setattr(
+        "f1forecast.providers.JolpicaProvider",
+        lambda *_args, **_kwargs: pytest.fail("network provider was called"),
+    )
+
+    report = run_tick(
+        site_dir, archive_dir, registry, now=Q_START - timedelta(minutes=29), ingest=False
+    )
+    assert report["unavailable"] == ["2026-01/qualifying"]
+    persisted = SiteData.model_validate_json((site_dir / "site.json").read_text(encoding="utf-8"))
+    q_after = next(t for t in persisted.events[0].targets if t.target == "qualifying")
+    assert q_after.state == "unavailable"
+    assert q_after.reason is not None
+    assert "cutoff" in q_after.reason.lower()
+    assert "missing-team-form" in q_after.reason

@@ -47,6 +47,33 @@ function ForecastRow({ prediction, event, target, actual }: { prediction: Driver
   </motion.li>;
 }
 
+function ObservedResults({ event, target, actuals }: { event: Event; target: Target; actuals: ActualResult[] }) {
+  const sorted = [...actuals].sort((a, b) => {
+    const aPos = typeof a.position === 'number' ? a.position : Number.POSITIVE_INFINITY;
+    const bPos = typeof b.position === 'number' ? b.position : Number.POSITIVE_INFINITY;
+    if (aPos !== bPos) return aPos - bPos;
+    const aCode = event.entrants.find((item) => item.id === a.driver_id)?.code ?? a.driver_id;
+    const bCode = event.entrants.find((item) => item.id === b.driver_id)?.code ?? b.driver_id;
+    return aCode.localeCompare(bCode);
+  });
+  return <section className="observed-results" aria-labelledby="observed-results-heading">
+    <div className="section-kicker"><span>OBSERVED RESULT / {target.toUpperCase()}</span><span>{sorted.length} ENTRANTS</span></div>
+    <div className="observed-heading"><h3 id="observed-results-heading">Observed {target === 'qualifying' ? 'qualifying' : 'race'} classification</h3><p>No forecast was issued before cutoff; official observed classification is shown below.</p></div>
+    <div className="results-head" aria-hidden="true"><span>POS</span><span>DRIVER / TEAM</span><span>STATUS</span></div>
+    <ol className="results-tower">{sorted.map((result) => {
+      const driver = event.entrants.find((item) => item.id === result.driver_id);
+      const code = driver?.code ?? result.driver_id.slice(0, 3).toUpperCase();
+      const name = driver?.name ?? result.driver_id.replace(/_/g, ' ');
+      const team = driver?.team ?? '';
+      return <li key={result.driver_id} className="results-row">
+        <span className="tower-rank">{typeof result.position === 'number' ? String(result.position).padStart(2, '0') : '—'}</span>
+        <span className="tower-driver"><span className="team-line" style={{ background: driver?.color ?? '#8b9384' }} aria-hidden="true" /><span><strong>{code}</strong><small>{team ? `${name} / ${team}` : name}</small></span></span>
+        <span className="results-status">{result.status}</span>
+      </li>;
+    })}</ol>
+  </section>;
+}
+
 function ForecastPanel({ event, target, state, forecast, analysis }: { event: Event; target: Target; state: TargetState; forecast?: Forecast; analysis?: LeanAnalysis }) {
   const [now, setNow] = useState<number>();
   useEffect(() => { setNow(Date.now()); const interval = window.setInterval(() => setNow(Date.now()), 60_000); return () => window.clearInterval(interval); }, []);
@@ -58,7 +85,7 @@ function ForecastPanel({ event, target, state, forecast, analysis }: { event: Ev
     <div className="section-kicker"><span>THE FORECAST / {target.toUpperCase()}</span><span>{session?.kind ?? target.toUpperCase()} SESSION</span></div>
     <div className="forecast-heading-line"><div><h2 id="forecast-heading">{target === 'qualifying' ? 'Qualifying' : 'Race'} forecast<span className="accent-dot">.</span></h2><p>{target === 'qualifying' ? 'Predicted qualifying order and P1 probability. Qualifying P1 is distinct from starting-grid pole.' : 'Predicted finishing order, win and podium probability, and top-ten position proxy.'}</p></div><div className={`lifecycle lifecycle-${lifecycle.tone}`}><strong>{lifecycle.label}</strong><span>{lifecycle.detail}</span></div></div>
     {session && <div className="session-line"><span>SESSION START</span><TimeLabel iso={session.start} trackZone={event.timezone} detail /><span>FORECAST CUTOFF</span><TimeLabel iso={state.cutoff_at} trackZone={event.timezone} detail /></div>}
-    {!forecast ? <div className="forecast-empty"><span aria-hidden="true">↗</span><h3>{lifecycle.label}</h3><p>{lifecycle.detail}</p><p>Eligible sessions: {event.sessions.filter((item) => Date.parse(item.end) < Date.parse(state.cutoff_at)).map((item) => item.kind).join(' · ') || 'None yet'}</p></div> : <>
+    {!forecast ? <><div className="forecast-empty"><span aria-hidden="true">↗</span><h3>{lifecycle.label}</h3><p>{lifecycle.detail}</p><p>Eligible sessions: {event.sessions.filter((item) => Date.parse(item.end) < Date.parse(state.cutoff_at)).map((item) => item.kind).join(' · ') || 'None yet'}</p></div>{actuals.length > 0 && <ObservedResults event={event} target={target} actuals={actuals} />}</> : <>
       <div className="forecast-context"><div><span className="detail-label">INPUT COVERAGE</span><p>{forecast.coverage.summary}</p>{forecast.coverage.flags.length > 0 && <small>{forecast.coverage.flags.join(' · ')}</small>}</div><div><span className="detail-label">MODEL</span><p>{forecast.model_kind === 'baseline' ? 'Baseline' : 'CatBoost'} / {forecast.model_version}</p><small>{forecast.sample_count?.toLocaleString() ?? '20,000'} sampled orders · fixed seed</small></div><div><span className="detail-label">FROZEN AT</span><p><TimeLabel iso={forecast.generated_at} /></p><small>Training cutoff <TimeLabel iso={forecast.training_cutoff} /></small></div></div>
       {actuals.length > 0 && <section className="reconciliation" aria-label="Event scores"><div><span className="detail-label">OBSERVED VS FORECAST</span><h3>{scores ? 'Event scores' : 'Event scores unavailable'}</h3></div>{scores ? <dl><div><dt><GlossaryTerm id="position-mae">Position MAE</GlossaryTerm></dt><dd>{scores.positionMae.toFixed(2)}</dd></div><div><dt><GlossaryTerm id="brier-score">{target === 'qualifying' ? 'P1' : 'Win'} Brier</GlossaryTerm></dt><dd>{scores.winBrier.toFixed(3)}</dd></div><div><dt><GlossaryTerm id="brier-score">Podium Brier</GlossaryTerm></dt><dd>{scores.podiumBrier.toFixed(3)}</dd></div><div><dt><GlossaryTerm id="brier-score">Top ten Brier</GlossaryTerm></dt><dd>{scores.top10Brier.toFixed(3)}</dd></div></dl> : <p>Complete, one-to-one classified positions are required. Missing positions, DNS, or duplicate classifications prevent a full-event score; individual statuses remain visible in driver details.</p>}</section>}
       <div className="tower-head" aria-hidden="true"><span>RANK</span><span>DRIVER / TEAM</span><span>POSITION RANGE</span><span>{target === 'qualifying' ? 'P1' : 'PODIUM'}</span><span>POSITION DISTRIBUTION</span></div>

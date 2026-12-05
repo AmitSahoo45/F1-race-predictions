@@ -1368,3 +1368,28 @@ def test_load_summaries_handles_empty_and_missing_catalogs(tmp_path):
         pass
     assert load_summaries(empty, use_catalog=True).empty
     assert load_summaries(empty, use_catalog=False).empty
+
+
+@pytest.mark.parametrize(
+    "raw_name,season,expected",
+    [
+        ("Red Bull", 2026, "red_bull_racing"),
+        ("Red Bull Racing", 2026, "red_bull_racing"),
+        ("Alpine F1 Team", 2026, "alpine"),
+        ("Alpine", 2026, "alpine"),
+        ("Cadillac F1 Team", 2026, "cadillac"),
+        ("Cadillac", 2026, "cadillac"),
+        ("RB F1 Team", 2026, "racing_bulls"),
+        ("Racing Bulls", 2026, "racing_bulls"),
+        ("RB F1 Team", 2024, "rb"),
+        ("RB", 2024, "rb"),
+        ("Sauber", 2024, "kick_sauber"),
+        ("Sauber", 2025, "kick_sauber"),
+        ("Kick Sauber", 2025, "kick_sauber"),
+        ("Sauber", 2018, "sauber"),
+    ],
+)
+def test_canonical_team_id_unifies_jolpica_and_fastf1_aliases(raw_name, season, expected):
+    from f1forecast.identity import canonical_team_id
+
+    assert canonical_team_id(raw_name, season) == expected

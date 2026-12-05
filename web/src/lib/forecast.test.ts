@@ -77,6 +77,13 @@ describe('clock-aware calendar status', () => {
     ];
     expect(deriveCalendarStatus(reconciled, 'VER', Date.parse('2026-11-29T19:00:00Z'))).toBe('Issued · P1 VER');
     expect(deriveCalendarStatus(reconciled, null, Date.parse('2026-11-29T19:00:00Z'))).toBe('Reconciled');
+
+    const qualOnlyIssued = [
+      { target: 'qualifying' as const, state: 'issued', cutoff_at: qualCutoff, sessionStart: qualStart, forecastKind: 'issued', hasActuals: true },
+      { target: 'race' as const, state: 'unavailable', cutoff_at: raceCutoff, sessionStart: raceStart, hasActuals: true },
+    ];
+    expect(deriveCalendarStatus(qualOnlyIssued, 'ANT', Date.parse('2026-11-29T19:00:00Z'))).toBe('Q issued · P1 ANT');
+    expect(deriveCalendarStatus(qualOnlyIssued, null, Date.parse('2026-11-29T19:00:00Z'))).toBe('Q issued');
   });
 
   it('keeps reconstructed, unavailable, demonstration and empty weekends distinct', () => {

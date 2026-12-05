@@ -535,10 +535,11 @@ def run_tick(
             if window == "early":
                 continue
             if window == "missed":
-                target.state, target.reason = (
-                    "unavailable",
-                    "No forecast was issued before the cutoff.",
-                )
+                target.state = "unavailable"
+                if not target.reason:
+                    target.reason = "No forecast was issued before the cutoff."
+                elif "cutoff" not in target.reason.lower():
+                    target.reason = f"No forecast was issued before the cutoff ({target.reason})."
                 report["unavailable"].append(f"{event.id}/{target.target}")
                 continue
             record = select_model(registry, target.target, clock)
